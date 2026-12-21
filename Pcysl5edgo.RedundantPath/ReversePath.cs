@@ -20,11 +20,22 @@ public static partial class ReversePath
             return shortResult;
         }
 
-        var span = path.AsSpan().TrimStart('/');
-        bool startsWithSeparator = span.Length != path.Length;
-        int lengthAfterTrimStart = span.Length;
-        span = span.TrimEnd('/');
-        bool endsWithSeparator = span.Length != lengthAfterTrimStart;
+        var span = path.AsSpan();
+        int start = 0;
+        while (start < span.Length && span[start] == '/')
+        {
+            ++start;
+        }
+
+        int end = span.Length;
+        while (end > start && span[end - 1] == '/')
+        {
+            --end;
+        }
+
+        bool startsWithSeparator = start > 0;
+        bool endsWithSeparator = end < span.Length;
+        span = span.Slice(start, end - start);
 
         return RemoveRedundantSegmentsUnixCore(path, span, startsWithSeparator, endsWithSeparator, kind);
     }
@@ -72,8 +83,19 @@ public static partial class ReversePath
     [SkipLocalsInit]
     private static string RemoveRedundantSegmentsUnixCore(string path, ReadOnlySpan<char> span, bool startsWithSeparator, bool endsWithSeparator, Kind kind)
     {
+        if (span.Length > 0 && span[0] == '/')
+        {
+            // Only the NoTrim entry points can leave a leading separator in
+            // the span (when the path starts with "//"), and
+            // startsWithSeparator is already true in that case, so the
+            // redundant separators can be dropped here. The SIMD paths
+            // assume the span does not start with a separator.
+            Debug.Assert(startsWithSeparator);
+            span = span.TrimStart('/');
+        }
+
         int segmentCapacity = UnixInfo.CalculateMaxSegmentCount(span.Length);
-        Span<(int, int)> stackBuffer = stackalloc ValueTuple<int, int>[segmentCapacity < 8 ? segmentCapacity : 8];
+        Span<(int, int)> stackBuffer = stackalloc ValueTuple<int, int>[segmentCapacity < 32 ? segmentCapacity : 32];
         var info = new UnixInfo(span, stackBuffer, startsWithSeparator, endsWithSeparator);
         try
         {

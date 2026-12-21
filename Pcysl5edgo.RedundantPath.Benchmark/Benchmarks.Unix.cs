@@ -1,5 +1,6 @@
 #if !WINDOWS_NT
 using BenchmarkDotNet.Attributes;
+using System;
 using System.Collections.Generic;
 using System.IO;
 
@@ -51,6 +52,20 @@ public class UnixBenchmarks
     public string GetFullPath()
     {
         return Path.GetFullPath(Case.Value);
+    }
+
+    [Benchmark]
+    public string Old()
+    {
+        ValueStringBuilder builder = new(Case.Value.Length);
+        if (RedundantSegmentHelper.TryRemoveRedundantSegments(Case.Value.AsSpan(), ref builder))
+        {
+            return builder.ToString();
+        }
+        else
+        {
+            return Case.Value;
+        }
     }
 
     [Benchmark]

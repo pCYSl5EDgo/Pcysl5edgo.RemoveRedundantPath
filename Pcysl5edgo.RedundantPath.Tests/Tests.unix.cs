@@ -140,6 +140,16 @@ public class RedundantSegmentsTests_Unix : RedundantSegmentsTestsBase
             ( @"//.//",    @"/"),
             ( @"//..//",   @"/"),
 
+            // Duplicate separator / current segment across a 32-char batch boundary
+            (new string('a', 95) + "//a", new string('a', 95) + "/a"),
+            (new string('a', 94) + "/./a", new string('a', 94) + "/a"),
+
+            // Duplicate leading separator without trailing separator.
+            // The NoTrim variants only trim one leading '/', so the span
+            // itself starts with '/' and must not take the clean fast path.
+            ( @"//abcdefghijklmnop", @"/abcdefghijklmnop"),
+            ( @"//home/user/documents/projects/alpha/src/file.cs", @"/home/user/documents/projects/alpha/src/file.cs"),
+
             // Unqualified unmodified
             ( @"home",   @"home"),
             ( @"home/",  @"home/"),
