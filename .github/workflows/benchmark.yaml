@@ -1,33 +1,48 @@
 name: Run Benchmarks
 
-on:
+"on":
   workflow_dispatch:
   push:
     branches: [ "master" ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   benchmark:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6.0.1
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
 
       - name: Restore dependencies
-        run: dotnet restore
+        run: dotnet restore Pcysl5edgo.RemoveRedundantPath.slnx
 
       - name: Build solution
-        run: dotnet build -c Release
+        run: dotnet build -c Release --no-restore Pcysl5edgo.RemoveRedundantPath.slnx
 
       - name: Run BenchmarkDotNet
-        run: |
-          dotnet run -c Release --project Pcysl5edgo.RedundantPath.Benchmark/Pcysl5edgo.RedundantPath.Benchmark.csproj
-          
+        run: dotnet run -c Release --no-build --project Pcysl5edgo.RedundantPath.Benchmark/Pcysl5edgo.RedundantPath.Benchmark.csproj
+
       - name: Upload Benchmark Results
-        uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-results-${{ matrix.os }}
-          path: |
-            **/BenchmarkDotNet.Artifacts/**
+          path: "**/BenchmarkDotNet.Artifacts/**"
+          if-no-files-found: error
+          retention-days: 30
