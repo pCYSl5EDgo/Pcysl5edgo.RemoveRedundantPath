@@ -3,7 +3,7 @@ name: Run Benchmarks
 "on":
   workflow_dispatch:
   push:
-    branches: [ "master" ]
+    tags: [ "*" ]
 
 permissions:
   contents: read
