@@ -15,105 +15,90 @@ public static partial class ReversePath
     [SkipLocalsInit]
     public static string RemoveRedundantSegmentsUnix(string? path, Kind kind = Kind.Each)
     {
-        if (path is null)
+        if (TryHandleShortUnixPath(path, out string shortResult))
         {
-            return "";
-        }
-        else if (path.Length <= 1)
-        {
-            return path;
-        }
-        else if (path.Length == 2)
-        {
-            return path[0] == '/' && (path[1] == '/' || path[1] == '.') ? "/" : path;
+            return shortResult;
         }
 
-        var span = path.AsSpan();
-        span = span.TrimStart('/');
-        bool startsWithSeparator = span.Length != path.Length, endsWithSeparator;
-        {
-            var oldLength = span.Length;
-            span = span.TrimEnd('/');
-            endsWithSeparator = span.Length != oldLength;
-        }
+        var span = path.AsSpan().TrimStart('/');
+        bool startsWithSeparator = span.Length != path.Length;
+        int lengthAfterTrimStart = span.Length;
+        span = span.TrimEnd('/');
+        bool endsWithSeparator = span.Length != lengthAfterTrimStart;
 
-        var segmentCapacity = UnixInfo.CalculateMaxSegmentCount(span.Length);
-        var _ = (stackalloc ValueTuple<int, int>[segmentCapacity < 8 ? segmentCapacity : 8]);
-        var info = new UnixInfo(span, _, startsWithSeparator, endsWithSeparator);
-        try
-        {
-            var answerLength = kind switch
-            {
-                Kind.Simd32 => info.Initialize32(),
-                _ => info.InitializeEach(),
-            };
-            if (answerLength >= path.Length)
-            {
-                return path;
-            }
-            else if (answerLength <= 0)
-            {
-                return "";
-            }
-            else if (info.IsSlashOnly)
-            {
-                return "/";
-            }
-            else
-            {
-                return string.Create(answerLength, info, UnixInfo.Create);
-            }
-        }
-        finally
-        {
-            info.Dispose();
-        }
+        return RemoveRedundantSegmentsUnixCore(path, span, startsWithSeparator, endsWithSeparator, kind);
     }
 
     [SkipLocalsInit]
     public static string RemoveRedundantSegmentsUnixNoTrim(string? path, Kind kind = Kind.Each)
     {
-        if (path is null)
+        if (TryHandleShortUnixPath(path, out string shortResult))
         {
-            return "";
-        }
-        else if (path.Length <= 1)
-        {
-            return path;
-        }
-        else if (path.Length == 2)
-        {
-            return path[0] == '/' && (path[1] == '/' || path[1] == '.') ? "/" : path;
+            return shortResult;
         }
 
-        bool startsWithSeparator = path[0] == '/', endsWithSeparator = path[^1] == '/';
-        var span = path.AsSpan(startsWithSeparator ? 1 : 0, path.Length - (startsWithSeparator ? 1 : 0) - (endsWithSeparator ? 1 : 0));
-        var segmentCapacity = UnixInfo.CalculateMaxSegmentCount(span.Length);
-        var _ = (stackalloc ValueTuple<int, int>[segmentCapacity < 8 ? segmentCapacity : 8]);
-        var info = new UnixInfo(span, _, startsWithSeparator, endsWithSeparator);
+        bool startsWithSeparator = path[0] == '/';
+        bool endsWithSeparator = path[^1] == '/';
+        int start = startsWithSeparator ? 1 : 0;
+        int length = path.Length - start - (endsWithSeparator ? 1 : 0);
+        return RemoveRedundantSegmentsUnixCore(path, path.AsSpan(start, length), startsWithSeparator, endsWithSeparator, kind);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryHandleShortUnixPath([System.Diagnostics.CodeAnalysis.NotNullWhen(false)] string? path, out string result)
+    {
+        if (path is null)
+        {
+            result = "";
+            return true;
+        }
+
+        if (path.Length <= 1)
+        {
+            result = path;
+            return true;
+        }
+
+        if (path.Length == 2)
+        {
+            result = path[0] == '/' && (path[1] == '/' || path[1] == '.') ? "/" : path;
+            return true;
+        }
+
+        result = "";
+        return false;
+    }
+
+    [SkipLocalsInit]
+    private static string RemoveRedundantSegmentsUnixCore(string path, ReadOnlySpan<char> span, bool startsWithSeparator, bool endsWithSeparator, Kind kind)
+    {
+        int segmentCapacity = UnixInfo.CalculateMaxSegmentCount(span.Length);
+        Span<(int, int)> stackBuffer = stackalloc ValueTuple<int, int>[segmentCapacity < 8 ? segmentCapacity : 8];
+        var info = new UnixInfo(span, stackBuffer, startsWithSeparator, endsWithSeparator);
         try
         {
-            var answerLength = kind switch
+            int answerLength = kind switch
             {
                 Kind.Simd32 => info.Initialize32(),
                 _ => info.InitializeEach(),
             };
+
             if (answerLength >= path.Length)
             {
                 return path;
             }
-            else if (answerLength <= 0)
+
+            if (answerLength <= 0)
             {
                 return "";
             }
-            else if (info.IsSlashOnly)
+
+            if (info.IsSlashOnly)
             {
                 return "/";
             }
-            else
-            {
-                return string.Create(answerLength, info, UnixInfo.Create);
-            }
+
+            return string.Create(answerLength, info, UnixInfo.Create);
         }
         finally
         {
@@ -124,11 +109,12 @@ public static partial class ReversePath
     [SkipLocalsInit]
     public static string RemoveRedundantSegmentsWindows(string? path, bool forceEach = false)
     {
-        if (path is null || path.Length == 0)
+        if (string.IsNullOrEmpty(path))
         {
             return "";
         }
-        else if (path.Length == 1)
+
+        if (path.Length == 1)
         {
             return path[0] == '/' ? "\\" : path;
         }
@@ -140,7 +126,7 @@ public static partial class ReversePath
             return path;
         }
 
-        bool startsWithSeparator = false, endsWithSeparator;
+        bool startsWithSeparator = false;
         byte drivePrefix = 0;
         span = span[WindowsInfo.CalculateLength(prefix)..];
         ReadOnlySpan<char> server = [], volume = [];
@@ -149,54 +135,22 @@ public static partial class ReversePath
             case WindowsInfo.Prefix.Unc:
             case WindowsInfo.Prefix.DevicePathDotUnc:
             case WindowsInfo.Prefix.DevicePathQuestionUnc:
+                server = SplitFirstSegment(ref span);
+                if (!span.IsEmpty)
                 {
-                    var index = span.IndexOfAny('\\', '/');
-                    if (index < 0)
-                    {
-                        server = span;
-                        span = [];
-                    }
-                    else
-                    {
-                        server = span[..index];
-                        span = span[(index + 1)..];
-                        index = span.IndexOfAny('\\', '/');
-                        if (index < 0)
-                        {
-                            volume = span;
-                            span = [];
-                        }
-                        else
-                        {
-                            volume = span[..index];
-                            span = span[(index + 1)..];
-                        }
-                    }
-
-                    startsWithSeparator = true;
+                    volume = SplitFirstSegment(ref span);
                 }
+
+                startsWithSeparator = true;
                 break;
             case WindowsInfo.Prefix.DevicePathDot:
             case WindowsInfo.Prefix.DevicePathQuestion:
+                volume = SplitFirstSegment(ref span);
+                if (volume.Length == 2)
                 {
-                    var index = span.IndexOfAny('\\', '/');
-                    if (index < 0)
-                    {
-                        volume = span;
-                        span = [];
-                    }
-                    else
-                    {
-                        volume = span[..index];
-                        span = span[(index + 1)..];
-                    }
-
-                    if (volume.Length == 2)
-                    {
-                        Debug.Assert(drivePrefix == 0);
-                        drivePrefix = WindowsInfo.CalculateDrivePrefix(ref volume, ref hasAltSeparator);
-                        Debug.Assert(drivePrefix != 0 || volume.IsEmpty);
-                    }
+                    Debug.Assert(drivePrefix == 0);
+                    drivePrefix = WindowsInfo.CalculateDrivePrefix(ref volume, ref hasAltSeparator);
+                    Debug.Assert(drivePrefix != 0 || volume.IsEmpty);
                 }
                 break;
             default:
@@ -206,17 +160,15 @@ public static partial class ReversePath
         }
 
         const string separators = @"\/";
-        {
-            var oldLength = span.Length;
-            span = span.TrimStart(separators);
-            startsWithSeparator |= span.Length != oldLength;
-        }
-        {
-            var oldLength = span.Length;
-            span = span.TrimEnd(separators);
-            endsWithSeparator = span.Length != oldLength;
-        }
+        int lengthBeforeTrimStart = span.Length;
+        span = span.TrimStart(separators);
+        startsWithSeparator |= span.Length != lengthBeforeTrimStart;
 
+        int lengthBeforeTrimEnd = span.Length;
+        span = span.TrimEnd(separators);
+        bool endsWithSeparator = span.Length != lengthBeforeTrimEnd;
+
+        // Non-device paths ignore trailing sequences of 3 or more dots (e.g., "foo..." -> "foo").
         if (!endsWithSeparator && !WindowsInfo.ShouldPreserveTrailingDots(prefix))
         {
             var trimmed = span.TrimEnd('.');
@@ -227,29 +179,44 @@ public static partial class ReversePath
             }
         }
 
-        var maxSegmentCapacity = ((span.Length + 3) >> 2) << 1;
-        var _ = (stackalloc long[maxSegmentCapacity <= 32 ? maxSegmentCapacity : 32]);
-        var info = new WindowsInfo(span, MemoryMarshal.Cast<long, ValueTuple<int, int>>(_), startsWithSeparator, endsWithSeparator, prefix, drivePrefix, server, volume);
+        int maxSegmentCapacity = ((span.Length + 3) >> 2) << 1;
+        Span<long> stackBuffer = stackalloc long[maxSegmentCapacity <= 32 ? maxSegmentCapacity : 32];
+        var info = new WindowsInfo(span, MemoryMarshal.Cast<long, ValueTuple<int, int>>(stackBuffer), startsWithSeparator, endsWithSeparator, prefix, drivePrefix, server, volume);
         try
         {
-            var answerLength = forceEach ? info.InitializeEach(ref hasAltSeparator) : info.Initialize(ref hasAltSeparator);
+            int answerLength = forceEach ? info.InitializeEach(ref hasAltSeparator) : info.Initialize(ref hasAltSeparator);
             if (!hasAltSeparator && answerLength >= path.Length)
             {
                 return path;
             }
-            else if (answerLength <= 0)
+
+            if (answerLength <= 0)
             {
                 return "";
             }
-            else
-            {
-                return string.Create(path.Length < answerLength ? path.Length : answerLength, info, WindowsInfo.Create);
-            }
+
+            return string.Create(path.Length < answerLength ? path.Length : answerLength, info, WindowsInfo.Create);
         }
         finally
         {
             info.Dispose();
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ReadOnlySpan<char> SplitFirstSegment(scoped ref ReadOnlySpan<char> span)
+    {
+        int index = span.IndexOfAny('\\', '/');
+        if (index < 0)
+        {
+            var segment = span;
+            span = [];
+            return segment;
+        }
+
+        var first = span[..index];
+        span = span[(index + 1)..];
+        return first;
     }
 
     private static bool IsSeparator(char c, ref bool hasChanged)

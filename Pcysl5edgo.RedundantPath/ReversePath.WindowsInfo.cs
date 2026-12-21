@@ -47,7 +47,7 @@ public static partial class ReversePath
 
         /// <summary>
         /// 0 means no drive letter.
-        /// 1-27 means A-Z.
+        /// 1-26 means A-Z.
         /// </summary>
         private readonly byte drivePrefix;
         public static bool ShouldPreserveTrailingDots(Prefix prefix) => prefix > Prefix.Unc;
@@ -95,48 +95,43 @@ public static partial class ReversePath
 
         public int InitializeEach(ref bool hasBeenChanged)
         {
-            bool isPreviousSeparatorCanonical = false, preserveTrailingDots = ShouldPreserveTrailingDots(prefix);
-            int mode = 0, segmentCharCount = 0;
+            // mode tracks the current backward-scan state:
+            //   0  : just after a separator
+            //  < 0 : reading a sequence of (-mode) consecutive dots (e.g., -1=".", -2="..")
+            //  > 0 : reading a normal segment of length `mode`
+            const int ModeSeparator = 0;
+            const int ModeSingleDot = -1;
+            const int ModeDoubleDot = -2;
+
+            bool isPreviousSeparatorCanonical = false;
+            bool preserveTrailingDots = ShouldPreserveTrailingDots(prefix);
+            int mode = ModeSeparator, segmentCharCount = 0;
             for (int textIndex = textSpan.Length - 1; textIndex >= 0; --textIndex)
             {
-                var c = textSpan[textIndex];
+                char c = textSpan[textIndex];
                 if (mode > 0)
                 {
-                    switch (c)
+                    if (c is not ('/' or '\\'))
                     {
-                        case '/':
-                            if (parentSegmentCount > 0)
-                            {
-                                --parentSegmentCount;
-                            }
-                            else
-                            {
-                                segmentCharCount += AddOrUniteSegment(textIndex + 1, mode, isPreviousSeparatorCanonical ? (textIndex + mode + 2) : -1);
-                            }
-
-                            hasBeenChanged = true;
-                            isPreviousSeparatorCanonical = false;
-                            mode = 0;
-                            break;
-                        case '\\':
-                            if (parentSegmentCount > 0)
-                            {
-                                --parentSegmentCount;
-                            }
-                            else
-                            {
-                                segmentCharCount += AddOrUniteSegment(textIndex + 1, mode, isPreviousSeparatorCanonical ? (textIndex + mode + 2) : -1);
-                            }
-
-                            isPreviousSeparatorCanonical = true;
-                            mode = 0;
-                            break;
-                        default:
-                            ++mode;
-                            continue;
+                        ++mode;
+                        continue;
                     }
+
+                    if (parentSegmentCount > 0)
+                    {
+                        --parentSegmentCount;
+                    }
+                    else
+                    {
+                        segmentCharCount += AddOrUniteSegment(textIndex + 1, mode, isPreviousSeparatorCanonical ? (textIndex + mode + 2) : -1);
+                    }
+
+                    bool isCanonical = c == '\\';
+                    hasBeenChanged |= !isCanonical;
+                    isPreviousSeparatorCanonical = isCanonical;
+                    mode = ModeSeparator;
                 }
-                else if (mode == 0)
+                else if (mode == ModeSeparator)
                 {
                     switch (c)
                     {
@@ -145,7 +140,7 @@ public static partial class ReversePath
                             hasBeenChanged = true;
                             break;
                         case '.':
-                            mode = -1;
+                            mode = ModeSingleDot;
                             break;
                         default:
                             mode = 1;
@@ -157,15 +152,12 @@ public static partial class ReversePath
                     switch (c)
                     {
                         case '/':
-                            ProcessDotSequence(isPreviousSeparatorCanonical, mode, ref segmentCharCount, textIndex);
-                            hasBeenChanged = true;
-                            isPreviousSeparatorCanonical = false;
-                            mode = 0;
-                            break;
                         case '\\':
                             ProcessDotSequence(isPreviousSeparatorCanonical, mode, ref segmentCharCount, textIndex);
-                            isPreviousSeparatorCanonical = true;
-                            mode = 0;
+                            bool isCanonical = c == '\\';
+                            hasBeenChanged |= !isCanonical;
+                            isPreviousSeparatorCanonical = isCanonical;
+                            mode = ModeSeparator;
                             break;
                         case '.':
                             --mode;
@@ -188,7 +180,7 @@ public static partial class ReversePath
                     segmentCharCount += AddOrUniteSegment(0, mode, isPreviousSeparatorCanonical ? mode + 1 : -1);
                 }
             }
-            else if (mode < -2)
+            else if (mode < ModeDoubleDot)
             {
                 if (parentSegmentCount > 0)
                 {
@@ -205,11 +197,11 @@ public static partial class ReversePath
             }
             else if (!startsWithSeparator)
             {
-                if (mode == -1)
+                if (mode == ModeSingleDot)
                 {
                     hasLeadingCurrentSegment = parentSegmentCount == 0;
                 }
-                else if (mode == -2)
+                else if (mode == ModeDoubleDot)
                 {
                     ++parentSegmentCount;
                 }
@@ -281,60 +273,82 @@ public static partial class ReversePath
             }
         }
 
-        private int ProcessLoop(ref int segmentCharCount, ref int textIndex, ref bool isPreviousSeparatorCanonical, int continueLength, uint separator, uint altSeparator, uint separatorDuplicate, uint dot, uint current, uint parent, bool preserveTrailingDots, int batchIndex)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryProcessContinuation(
+            ref int segmentCharCount,
+            ref int textIndex,
+            ref bool isPreviousSeparatorCanonical,
+            int continueLength,
+            uint separator,
+            uint altSeparator,
+            uint dot,
+            int loopLowerLimit,
+            out int remainingLength)
         {
             const int BitCount = 32, BitMask = BitCount - 1;
-            var loopLowerLimit = batchIndex * BitCount;
-            var loopUpperLimit = loopLowerLimit + BitCount;
-            var any = separator | current | parent;
-            if (continueLength != 0)
+            if (continueLength > 0)
             {
-                if (continueLength > 0)
+                uint cleared = BitSpan.ZeroHighBits(separator, textIndex);
+                int separatorIndex = BitMask - BitOperations.LeadingZeroCount(cleared);
+                continueLength += (textIndex & BitMask) - separatorIndex;
+                if (separatorIndex < 0)
                 {
-                    var cleared = BitSpan.ZeroHighBits(separator, textIndex);
-                    var separatorIndex = BitMask - BitOperations.LeadingZeroCount(cleared);
-                    continueLength += (textIndex & BitMask) - separatorIndex;
-                    if (separatorIndex < 0)
-                    {
-                        return continueLength;
-                    }
+                    remainingLength = continueLength;
+                    return true;
+                }
 
-                    textIndex = loopLowerLimit + separatorIndex - 1;
-                    if (parentSegmentCount > 0)
-                    {
-                        --parentSegmentCount;
-                    }
-                    else
-                    {
-                        segmentCharCount += AddOrUniteSegment(textIndex + 1, continueLength, isPreviousSeparatorCanonical ? textIndex + 2 + continueLength : -1);
-                    }
-
-                    isPreviousSeparatorCanonical = !BitSpan.GetBit(altSeparator, textIndex + 1);
+                textIndex = loopLowerLimit + separatorIndex - 1;
+                if (parentSegmentCount > 0)
+                {
+                    --parentSegmentCount;
                 }
                 else
                 {
-                    Debug.Assert((textIndex & BitMask) == BitMask);
-                    var preDotIndex = BitMask - BitOperations.LeadingZeroCount(~dot);
-                    if (preDotIndex < 0)
-                    {
-                        textIndex = loopLowerLimit - 1;
-                        return continueLength - BitCount;
-                    }
-                    else if (BitSpan.GetBit(separator, preDotIndex))
-                    {
-                        if (endsWithSeparator || segmentCount != 0)
-                        {
-                            segmentCharCount += AddOrUniteSegment(loopLowerLimit + preDotIndex + 1, textIndex - loopLowerLimit - preDotIndex, isPreviousSeparatorCanonical ? textIndex + 2 - continueLength : -1);
-                        }
-
-                        textIndex = loopLowerLimit + preDotIndex - 1;
-                        isPreviousSeparatorCanonical = !BitSpan.GetBit(altSeparator, preDotIndex);
-                    }
-                    else
-                    {
-                        textIndex = loopLowerLimit + preDotIndex;
-                    }
+                    segmentCharCount += AddOrUniteSegment(textIndex + 1, continueLength, isPreviousSeparatorCanonical ? textIndex + 2 + continueLength : -1);
                 }
+
+                isPreviousSeparatorCanonical = !BitSpan.GetBit(altSeparator, textIndex + 1);
+            }
+            else
+            {
+                Debug.Assert((textIndex & BitMask) == BitMask);
+                int preDotIndex = BitMask - BitOperations.LeadingZeroCount(~dot);
+                if (preDotIndex < 0)
+                {
+                    textIndex = loopLowerLimit - 1;
+                    remainingLength = continueLength - BitCount;
+                    return true;
+                }
+                else if (BitSpan.GetBit(separator, preDotIndex))
+                {
+                    if (endsWithSeparator || segmentCount != 0)
+                    {
+                        segmentCharCount += AddOrUniteSegment(loopLowerLimit + preDotIndex + 1, textIndex - loopLowerLimit - preDotIndex, isPreviousSeparatorCanonical ? textIndex + 2 - continueLength : -1);
+                    }
+
+                    textIndex = loopLowerLimit + preDotIndex - 1;
+                    isPreviousSeparatorCanonical = !BitSpan.GetBit(altSeparator, preDotIndex);
+                }
+                else
+                {
+                    textIndex = loopLowerLimit + preDotIndex;
+                }
+            }
+
+            remainingLength = 0;
+            return false;
+        }
+
+        private int ProcessLoop(ref int segmentCharCount, ref int textIndex, ref bool isPreviousSeparatorCanonical, int continueLength, uint separator, uint altSeparator, uint separatorDuplicate, uint dot, uint current, uint parent, bool preserveTrailingDots, int batchIndex)
+        {
+            const int BitCount = 32, BitMask = BitCount - 1;
+            int loopLowerLimit = batchIndex * BitCount;
+            int loopUpperLimit = loopLowerLimit + BitCount;
+            uint any = separator | current | parent;
+            if (continueLength != 0 &&
+                TryProcessContinuation(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, continueLength, separator, altSeparator, dot, loopLowerLimit, out int remainingLength))
+            {
+                return remainingLength;
             }
 
             do
@@ -453,15 +467,15 @@ public static partial class ReversePath
 
         private void ProcessDotSequence(bool isPreviousSeparatorCanonical, int mode, ref int segmentCharCount, int textIndex)
         {
-            switch (mode + 2)
+            switch (mode)
             {
-                case 0: // parent
+                case -2: // ".." (parent)
                     ++parentSegmentCount;
                     break;
-                case 1: // current
+                case -1: // "." (current)
                     hasLeadingCurrentSegment = !startsWithSeparator && parentSegmentCount == 0;
                     break;
-                default:
+                default: // 3 or more consecutive dots
                     hasLeadingCurrentSegment = false;
                     segmentCharCount += AddOrUniteSegment(textIndex + 1, -mode, isPreviousSeparatorCanonical ? (textIndex - mode + 1) : -1);
                     break;
@@ -471,93 +485,50 @@ public static partial class ReversePath
         public static Prefix CalculateDevicePrefix(ReadOnlySpan<char> span, out bool hasAltSeparator)
         {
             hasAltSeparator = false;
-            var devicePrefix = Prefix.None;
-            switch (span[0])
+            char first = span[0];
+            char second = span[1];
+
+            // Handle \??\ (NT object namespace prefix), which is always treated as fully qualified.
+            if (first == '\\' && second == '?')
             {
-                case '\\':
-                    switch (span[1])
-                    {
-                        case '\\':
-                            devicePrefix = Prefix.Unc;
-                            if (span.Length >= 4)
-                            {
-                                switch (span[2])
-                                {
-                                    case '?':
-                                        switch (span[3])
-                                        {
-                                            case '\\':
-                                                return Prefix.FullyQualified;
-                                            case '/':
-                                                devicePrefix = Prefix.DevicePathQuestion;
-                                                hasAltSeparator = true;
-                                                break;
-                                        }
-                                        break;
-                                    case '.':
-                                        if (IsSeparator(span[3], ref hasAltSeparator))
-                                        {
-                                            devicePrefix = Prefix.DevicePathDot;
-                                        }
-                                        break;
-                                }
-                            }
-
-                            break;
-                        case '/':
-                            hasAltSeparator = true;
-                            devicePrefix = Prefix.Unc;
-                            if (span.Length >= 4 && IsSeparator(span[3], ref hasAltSeparator))
-                            {
-                                switch (span[2])
-                                {
-                                    case '.':
-                                        devicePrefix = Prefix.DevicePathDot;
-                                        break;
-                                    case '?':
-                                        devicePrefix = Prefix.DevicePathQuestion;
-                                        break;
-                                }
-                            }
-                            break;
-                        case '?':
-                            return span.Length >= 4 && span[2] == '?' && span[3] == '\\' ? Prefix.FullyQualified : Prefix.None;
-                        default:
-                            return Prefix.None;
-                    }
-                    break;
-                case '/':
-                    hasAltSeparator = true;
-                    if (!IsSeparator(span[1], ref hasAltSeparator))
-                    {
-                        return Prefix.None;
-                    }
-
-                    devicePrefix = Prefix.Unc;
-                    if (span.Length >= 4 && IsSeparator(span[3], ref hasAltSeparator))
-                    {
-                        switch (span[2])
-                        {
-                            case '.':
-                                devicePrefix = Prefix.DevicePathDot;
-                                break;
-                            case '?':
-                                devicePrefix = Prefix.DevicePathQuestion;
-                                break;
-                        }
-                    }
-                    break;
+                return span.Length >= 4 && span[2] == '?' && span[3] == '\\' ? Prefix.FullyQualified : Prefix.None;
             }
 
-            switch (devicePrefix)
+            if (first is not ('\\' or '/') || second is not ('\\' or '/'))
             {
-                case Prefix.DevicePathDot:
-                case Prefix.DevicePathQuestion:
-                    if (span.Length >= 8 && IsSeparator(span[7], ref hasAltSeparator) && span.Slice(4, 3).SequenceEqual("UNC"))
+                return Prefix.None;
+            }
+
+            hasAltSeparator = first == '/' || second == '/';
+            var devicePrefix = Prefix.Unc;
+
+            if (span.Length >= 4)
+            {
+                char third = span[2];
+                char fourth = span[3];
+                if (first == '\\' && second == '\\' && third == '?' && fourth == '\\')
+                {
+                    return Prefix.FullyQualified;
+                }
+
+                if (IsSeparator(fourth, ref hasAltSeparator))
+                {
+                    devicePrefix = third switch
                     {
-                        devicePrefix += 2;
-                    }
-                    break;
+                        '.' => Prefix.DevicePathDot,
+                        '?' => Prefix.DevicePathQuestion,
+                        _ => Prefix.Unc,
+                    };
+                }
+            }
+
+            // Promote \\.\UNC\ and \\?\UNC\ to their UNC variants.
+            if (devicePrefix is Prefix.DevicePathDot or Prefix.DevicePathQuestion
+                && span.Length >= 8
+                && IsSeparator(span[7], ref hasAltSeparator)
+                && span.Slice(4, 3).SequenceEqual("UNC"))
+            {
+                devicePrefix += 2;
             }
 
             return devicePrefix;
@@ -577,66 +548,66 @@ public static partial class ReversePath
         private readonly int CalculateLength(int segmentCharCount)
         {
             Debug.Assert(segmentCount != 0 || segmentCharCount == 0);
-            int answer = 0;
-            switch (prefix)
+            if (prefix is Prefix.Unc or Prefix.DevicePathDotUnc or Prefix.DevicePathQuestionUnc)
             {
-                case Prefix.DevicePathDot:
-                case Prefix.DevicePathQuestion:
-                    answer = 5 + volume.Length;
-                    goto default;
-                case Prefix.DevicePathDotUnc:
-                case Prefix.DevicePathQuestionUnc:
-                    answer = 6;
-                    goto case Prefix.Unc;
-                case Prefix.Unc:
-                    return answer + 4 + server.Length + volume.Length + (segmentCount != 0 ? segmentCount + segmentCharCount - 1 + (endsWithSeparator ? 1 : 0) : 0);
-                default:
-                    if (startsWithSeparator)
-                    {
-                        return (segmentCount != 0 ? segmentCount + segmentCharCount + (endsWithSeparator ? 1 : 0) : 1) + (drivePrefix != 0 ? 2 : 0);
-                    }
-
-                    answer += (drivePrefix != 0 ? 2 : 0) + (endsWithSeparator ? 1 : 0);
-                    if (segmentCount == 0)
-                    {
-                        return answer + (parentSegmentCount > 0
-                            ? (3 * parentSegmentCount - 1)
-                            : (hasLeadingCurrentSegment
-                                ? 1 : (endsWithSeparator ? -1 : 0)));
-                    }
-                    else
-                    {
-                        return answer + segmentCount + segmentCharCount - 1 + (parentSegmentCount > 0
-                            ? (3 * parentSegmentCount)
-                            : (hasLeadingCurrentSegment ? 2 : 0));
-                    }
+                int uncBase = (prefix == Prefix.Unc ? 0 : 6) + 4 + server.Length + volume.Length;
+                int bodyLength = segmentCount != 0
+                    ? segmentCount + segmentCharCount - 1 + (endsWithSeparator ? 1 : 0)
+                    : 0;
+                return uncBase + bodyLength;
             }
+
+            int deviceBase = prefix is Prefix.DevicePathDot or Prefix.DevicePathQuestion
+                ? 5 + volume.Length
+                : 0;
+
+            if (startsWithSeparator)
+            {
+                int bodyLength = segmentCount != 0
+                    ? segmentCount + segmentCharCount + (endsWithSeparator ? 1 : 0)
+                    : 1;
+                return bodyLength + (drivePrefix != 0 ? 2 : 0);
+            }
+
+            int answer = deviceBase + (drivePrefix != 0 ? 2 : 0) + (endsWithSeparator ? 1 : 0);
+            if (segmentCount == 0)
+            {
+                return answer + (parentSegmentCount > 0
+                    ? (3 * parentSegmentCount - 1)
+                    : (hasLeadingCurrentSegment
+                        ? 1
+                        : (endsWithSeparator ? -1 : 0)));
+            }
+
+            return answer + segmentCount + segmentCharCount - 1 + (parentSegmentCount > 0
+                ? (3 * parentSegmentCount)
+                : (hasLeadingCurrentSegment ? 2 : 0));
         }
 
         private int AddSegment(int offset, int length)
         {
             if (++segmentCount > segmentSpan.Length)
             {
-                if (rentalArray is null)
-                {
-                    rentalArray = ArrayPool<long>.Shared.Rent((int)BitOperations.RoundUpToPowerOf2((uint)segmentCount));
-                    var temp = MemoryMarshal.Cast<long, ValueTuple<int, int>>(rentalArray.AsSpan());
-                    segmentSpan.CopyTo(temp);
-                    segmentSpan = temp;
-                }
-                else
-                {
-                    var tempRentalArray = ArrayPool<long>.Shared.Rent((int)BitOperations.RoundUpToPowerOf2((uint)segmentCount));
-                    var temp = MemoryMarshal.Cast<long, ValueTuple<int, int>>(tempRentalArray.AsSpan());
-                    segmentSpan.CopyTo(temp);
-                    ArrayPool<long>.Shared.Return(rentalArray);
-                    rentalArray = tempRentalArray;
-                    segmentSpan = temp;
-                }
+                EnsureCapacity();
             }
 
             segmentSpan[segmentCount - 1] = new(offset, length);
             return length;
+        }
+
+        private void EnsureCapacity()
+        {
+            var oldRental = rentalArray;
+            var newRental = ArrayPool<long>.Shared.Rent((int)BitOperations.RoundUpToPowerOf2((uint)segmentCount));
+            var newSpan = MemoryMarshal.Cast<long, ValueTuple<int, int>>(newRental.AsSpan());
+            segmentSpan.CopyTo(newSpan);
+            if (oldRental is not null)
+            {
+                ArrayPool<long>.Shared.Return(oldRental);
+            }
+
+            rentalArray = newRental;
+            segmentSpan = newSpan;
         }
 
         private int AddOrUniteSegment(int offset, int length, int expectedOffset)
@@ -661,36 +632,10 @@ public static partial class ReversePath
             switch (prefix)
             {
                 case Prefix.DevicePathDot:
-                    @"\\.\".CopyTo(span);
-                    if (drivePrefix != 0)
-                    {
-                        span = WriteDrive(span[4..]);
-                        if (!span.IsEmpty)
-                        {
-                            span[0] = '\\';
-                            span = span[1..];
-                        }
-                    }
-                    else
-                    {
-                        span = WriteVolume(span[4..]);
-                    }
+                    span = WriteDevicePathRoot(span, @"\\.\");
                     break;
                 case Prefix.DevicePathQuestion:
-                    @"\\?\".CopyTo(span);
-                    if (drivePrefix != 0)
-                    {
-                        span = WriteDrive(span[4..]);
-                        if (!span.IsEmpty)
-                        {
-                            span[0] = '\\';
-                            span = span[1..];
-                        }
-                    }
-                    else
-                    {
-                        span = WriteVolume(span[4..]);
-                    }
+                    span = WriteDevicePathRoot(span, @"\\?\");
                     break;
                 case Prefix.Unc:
                     @"\\".CopyTo(span);
@@ -722,13 +667,11 @@ public static partial class ReversePath
             {
                 span[0] = '.';
                 span = span[1..];
-                if (segmentCount == 0)
+                if (segmentCount != 0)
                 {
-                    goto END;
+                    span[0] = '\\';
+                    span = span[1..];
                 }
-
-                span[0] = '\\';
-                span = span[1..];
             }
             else if (parentSegmentCount > 0)
             {
@@ -743,13 +686,11 @@ public static partial class ReversePath
                     span = span[3..];
                 }
 
-                if (segmentCount == 0)
+                if (segmentCount != 0)
                 {
-                    goto END;
+                    span[0] = '\\';
+                    span = span[1..];
                 }
-
-                span[0] = '\\';
-                span = span[1..];
             }
 
             if (segmentCount != 0)
@@ -766,7 +707,6 @@ public static partial class ReversePath
                 }
             }
 
-        END:
             if (endsWithSeparator && (segmentCount != 0 || parentSegmentCount > 0 || hasLeadingCurrentSegment))
             {
                 span[0] = '\\';
@@ -774,6 +714,24 @@ public static partial class ReversePath
             }
 
             Debug.Assert(span.IsEmpty);
+        }
+
+        private readonly Span<char> WriteDevicePathRoot(Span<char> span, ReadOnlySpan<char> prefixLiteral)
+        {
+            prefixLiteral.CopyTo(span);
+            if (drivePrefix != 0)
+            {
+                span = WriteDrive(span[prefixLiteral.Length..]);
+                if (!span.IsEmpty)
+                {
+                    span[0] = '\\';
+                    span = span[1..];
+                }
+
+                return span;
+            }
+
+            return WriteVolume(span[prefixLiteral.Length..]);
         }
 
         private readonly Span<char> WriteDrive(Span<char> span)

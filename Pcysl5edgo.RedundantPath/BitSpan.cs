@@ -132,29 +132,27 @@ public static class BitSpan
     /// Bit 0 represents the first code unit, bit 1 the second, and so on.</remarks>
     /// <param name="source">A reference to the first element of a span of 32 or less UTF-16 code units to scan.</param>
     /// <param name="dot">When this method returns, contains a bitmask where each set bit indicates the position of a '.' character in the input.</param>
-    /// <param name="length">The number of characters to scan. Must be between 1 and 32, inclusive.</param>
+    /// <param name="length">The number of characters to scan. Must be between 1 and 31, inclusive.</param>
     /// <returns>A bitmask with bits set at positions where a '/' character was found in the input sequence.</returns>
     public static uint Get(ref ushort source, out uint dot, int length)
     {
         Debug.Assert((uint)(length - 1) < 31u);
-        uint separator = 0, _dot = 0;
+        uint separator = 0, dotMask = 0;
         int i = 0;
         if (Vector128.IsHardwareAccelerated && length >= 16)
         {
             for (; i + Vector128<ushort>.Count < length; i += Vector128<ushort>.Count)
             {
-                var v = Vector128.LoadUnsafe(ref source, (nuint)i);
-                var compound = Vector128.Narrow(Vector128.Equals(v, Vector128.Create((ushort)'/')), Vector128.Equals(v, Vector128.Create((ushort)'.'))).ExtractMostSignificantBits();
-                _dot |= (compound >>> 8) << i;
-                separator |= ((uint)(byte)compound) << i;
+                ScanVector128Unix(ref source, (nuint)i, out uint chunkSeparator, out uint chunkDot);
+                separator |= chunkSeparator << i;
+                dotMask |= chunkDot << i;
             }
 
             {
-                var offset = length - Vector128<ushort>.Count;
-                var v = Vector128.LoadUnsafe(ref source, (nuint)offset);
-                var compound = Vector128.Narrow(Vector128.Equals(v, Vector128.Create((ushort)'/')), Vector128.Equals(v, Vector128.Create((ushort)'.'))).ExtractMostSignificantBits();
-                dot = _dot | ((compound >>> 8) << offset);
-                return separator | (((uint)(byte)compound) << offset);
+                int offset = length - Vector128<ushort>.Count;
+                ScanVector128Unix(ref source, (nuint)offset, out uint chunkSeparator, out uint chunkDot);
+                dot = dotMask | (chunkDot << offset);
+                return separator | (chunkSeparator << offset);
             }
         }
 
@@ -166,13 +164,24 @@ public static class BitSpan
                     separator |= 1u << i;
                     break;
                 case '.':
-                    _dot |= 1u << i;
+                    dotMask |= 1u << i;
                     break;
             }
         }
 
-        dot = _dot;
+        dot = dotMask;
         return separator;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ScanVector128Unix(ref ushort source, nuint offset, out uint separator, out uint dot)
+    {
+        var v = Vector128.LoadUnsafe(ref source, offset);
+        var compound = Vector128.Narrow(
+            Vector128.Equals(v, Vector128.Create((ushort)'/')),
+            Vector128.Equals(v, Vector128.Create((ushort)'.'))).ExtractMostSignificantBits();
+        separator = (byte)compound;
+        dot = compound >>> 8;
     }
 
     public static uint Get(ReadOnlySpan<char> source, out uint dot, out uint altSeparator)
@@ -197,9 +206,7 @@ public static class BitSpan
             var vBackslash = Vector512.Equals(v, Vector512.Create((ushort)'\\'));
             var vDot = Vector512.Equals(v, Vector512.Create((ushort)'.'));
             var compound = Vector512.Narrow(vSlash | vBackslash, vDot).ExtractMostSignificantBits();
-            altSeparator = (uint)(Bmi2.X64.IsSupported
-                ? Bmi2.X64.ParallelBitExtract(vSlash.ExtractMostSignificantBits(), 0x5555555555555555ul)
-                : Vector512.Narrow(vSlash, Vector512<ushort>.Zero).ExtractMostSignificantBits());
+            altSeparator = (uint)vSlash.ExtractMostSignificantBits();
             dot = (uint)(compound >>> 32);
             return (uint)compound;
         }
@@ -234,11 +241,11 @@ public static class BitSpan
             var dot0 = Vector128.Narrow(Vector128.Equals(v0, vDot), Vector128.Equals(v1, vDot)).ExtractMostSignificantBits();
             var dot1 = Vector128.Narrow(Vector128.Equals(v2, vDot), Vector128.Equals(v3, vDot)).ExtractMostSignificantBits();
             dot = dot0 | (dot1 << 16);
-            altSeparator = narrowedSlash0.ExtractMostSignificantBits() | (narrowedBackslash1.ExtractMostSignificantBits() << 16);
+            altSeparator = narrowedSlash0.ExtractMostSignificantBits() | (narrowedSlash1.ExtractMostSignificantBits() << 16);
             return separator0 | (separator1 << 16);
         }
 
-        uint separator = 0, _dot = 0, _altSeparator = 0;
+        uint separator = 0, dotMask = 0, altSeparatorMask = 0;
         for (int i = 0; i < 32; i++)
         {
             switch (Unsafe.Add(ref source, i))
@@ -247,48 +254,40 @@ public static class BitSpan
                     separator |= 1u << i;
                     break;
                 case '/':
-                    _altSeparator |= 1u << i;
+                    altSeparatorMask |= 1u << i;
                     separator |= 1u << i;
                     break;
                 case '.':
-                    _dot |= 1u << i;
+                    dotMask |= 1u << i;
                     break;
             }
         }
 
-        dot = _dot;
-        altSeparator = _altSeparator;
+        dot = dotMask;
+        altSeparator = altSeparatorMask;
         return separator;
     }
 
     public static uint Get(ref ushort source, out uint dot, out uint altSeparator, int length)
     {
         Debug.Assert((uint)(length - 1) < 31u);
-        uint separator = 0, _dot = 0, _altSeparator = 0;
+        uint separator = 0, dotMask = 0, altSeparatorMask = 0;
         if (Vector128.IsHardwareAccelerated && length >= 16)
         {
             for (int i = 0; i + Vector128<ushort>.Count < length; i += Vector128<ushort>.Count)
             {
-                var v = Vector128.LoadUnsafe(ref source, (nuint)i);
-                var vSlash = Vector128.Equals(v, Vector128.Create((ushort)'/'));
-                var vBackslash = Vector128.Equals(v, Vector128.Create((ushort)'\\'));
-                var vDot = Vector128.Equals(v, Vector128.Create((ushort)'.'));
-                var compound = Vector128.Narrow(vSlash | vBackslash, vDot).ExtractMostSignificantBits();
-                _altSeparator |= (Bmi2.IsSupported ? Bmi2.ParallelBitExtract(vSlash.ExtractMostSignificantBits(), 0x5555) : Vector128.Narrow(vSlash, Vector128<ushort>.Zero).ExtractMostSignificantBits()) << i;
-                _dot |= (compound >>> 8) << i;
-                separator |= ((uint)(byte)compound) << i;
+                ScanVector128Windows(ref source, (nuint)i, out uint chunkSeparator, out uint chunkDot, out uint chunkAlt);
+                altSeparatorMask |= chunkAlt << i;
+                dotMask |= chunkDot << i;
+                separator |= chunkSeparator << i;
             }
 
             {
-                var offset = length - Vector128<ushort>.Count;
-                var v = Vector128.LoadUnsafe(ref source, (nuint)offset);
-                var vSlash = Vector128.Equals(v, Vector128.Create((ushort)'/'));
-                var vBackslash = Vector128.Equals(v, Vector128.Create((ushort)'\\'));
-                var vDot = Vector128.Equals(v, Vector128.Create((ushort)'.'));
-                var compound = Vector128.Narrow(vSlash | vBackslash, vDot).ExtractMostSignificantBits();
-                altSeparator = _altSeparator | ((Bmi2.IsSupported ? Bmi2.ParallelBitExtract(vSlash.ExtractMostSignificantBits(), 0x5555) : Vector128.Narrow(vSlash, Vector128<ushort>.Zero).ExtractMostSignificantBits()) << offset);
-                dot = _dot | ((compound >>> 8) << offset);
-                return separator | (((uint)(byte)compound) << offset);
+                int offset = length - Vector128<ushort>.Count;
+                ScanVector128Windows(ref source, (nuint)offset, out uint chunkSeparator, out uint chunkDot, out uint chunkAlt);
+                altSeparator = altSeparatorMask | (chunkAlt << offset);
+                dot = dotMask | (chunkDot << offset);
+                return separator | (chunkSeparator << offset);
             }
         }
 
@@ -300,20 +299,37 @@ public static class BitSpan
                     separator |= 1u << i;
                     break;
                 case '/':
-                    _altSeparator |= 1u << i;
+                    altSeparatorMask |= 1u << i;
                     separator |= 1u << i;
                     break;
                 case '.':
-                    _dot |= 1u << i;
+                    dotMask |= 1u << i;
                     break;
             }
         }
 
-        altSeparator = _altSeparator;
-        dot = _dot;
+        altSeparator = altSeparatorMask;
+        dot = dotMask;
         return separator;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ScanVector128Windows(ref ushort source, nuint offset, out uint separator, out uint dot, out uint altSeparator)
+    {
+        var v = Vector128.LoadUnsafe(ref source, offset);
+        var vSlash = Vector128.Equals(v, Vector128.Create((ushort)'/'));
+        var vBackslash = Vector128.Equals(v, Vector128.Create((ushort)'\\'));
+        var vDot = Vector128.Equals(v, Vector128.Create((ushort)'.'));
+        var compound = Vector128.Narrow(vSlash | vBackslash, vDot).ExtractMostSignificantBits();
+        altSeparator = vSlash.ExtractMostSignificantBits();
+        dot = compound >>> 8;
+        separator = (byte)compound;
+    }
+
+    /// <summary>
+    /// Shifts the separator bitmask right by 1 and sets all bits at or above <paramref name="length"/>
+    /// to act as a boundary wall when detecting redundant dot segments and duplicate separators.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint CalculateSeparatorWall(uint separator, int length)
     {
