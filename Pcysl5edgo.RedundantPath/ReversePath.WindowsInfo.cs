@@ -93,46 +93,148 @@ public static partial class ReversePath
             }
             else
             {
-                if (IsCleanSimdGT32(textSpan))
-                {
-                    AddSegment(0, textSpan.Length);
-                    return CalculateLength(textSpan.Length);
-                }
-
-                return InitializeEach(ref hasBeenChanged);
+                return InitializeSimdGT32(ref hasBeenChanged);
             }
         }
 
-        private static bool IsCleanSimdGT32(ReadOnlySpan<char> span)
+        private int InitializeSimdGT32(ref bool hasBeenChanged)
         {
-            Debug.Assert(span.Length > 32);
-            if (span[^1] == '.')
+            const int MaxStackBatches = 32;
+            int batchCount = (textSpan.Length + 31) >> 5;
+            if (batchCount <= MaxStackBatches)
             {
-                return false;
+                return InitializeSimdGT32Core(stackalloc uint[batchCount * 3], ref hasBeenChanged);
             }
 
-            ref ushort sourceRef = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(span));
-            int i = 0;
-            uint prevSepBit = 0, prevDotBit = 0;
-            for (; i + 32 < span.Length; i += 32)
+            var rented = ArrayPool<uint>.Shared.Rent(batchCount * 3);
+            try
             {
-                uint sep = BitSpan.Get(ref Unsafe.Add(ref sourceRef, i), out uint dot, out uint alt);
-                if ((alt | (((sep << 1) | prevSepBit) & sep) | (((dot << 1) | prevDotBit) & sep)) != 0)
+                return InitializeSimdGT32Core(rented.AsSpan(0, batchCount * 3), ref hasBeenChanged);
+            }
+            finally
+            {
+                ArrayPool<uint>.Shared.Return(rented);
+            }
+        }
+
+        private int InitializeSimdGT32Core(scoped Span<uint> masks, ref bool hasBeenChanged)
+        {
+            const int BitCount = 32;
+            bool preserveTrailingDots = ShouldPreserveTrailingDots(prefix);
+            int batchCount = masks.Length / 3;
+            ref ushort sourceRef = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(textSpan));
+
+            uint altAny = 0;
+            int separatorTotal = 0;
+            for (int b = 0; b < batchCount; ++b)
+            {
+                int offset = b * BitCount;
+                int batchLength = Math.Min(BitCount, textSpan.Length - offset);
+                uint separator;
+                uint dot, alt;
+                if (batchLength == BitCount)
                 {
-                    return false;
+                    separator = BitSpan.Get(ref Unsafe.Add(ref sourceRef, offset), out dot, out alt);
+                }
+                else
+                {
+                    separator = BitSpan.Get(ref Unsafe.Add(ref sourceRef, offset), out dot, out alt, batchLength);
                 }
 
-                prevSepBit = sep >>> 31;
-                prevDotBit = dot >>> 31;
+                masks[b * 3] = separator;
+                masks[(b * 3) + 1] = dot;
+                masks[(b * 3) + 2] = alt;
+                altAny |= alt;
+                separatorTotal += BitOperations.PopCount(separator);
             }
 
+            uint dirty = altAny;
+            for (int b = 0; b < batchCount; ++b)
             {
-                int lastOffset = span.Length - 32;
-                uint sep = BitSpan.Get(ref Unsafe.Add(ref sourceRef, lastOffset), out uint dot, out uint alt);
-                uint lastPrevSep = lastOffset == i ? prevSepBit : 0u;
-                uint lastPrevDot = lastOffset == i ? prevDotBit : 0u;
-                return (alt | (((sep << 1) | lastPrevSep) & sep) | (((dot << 1) | lastPrevDot) & sep)) == 0;
+                ComputeBatchMasks(
+                    masks[b * 3], masks[(b * 3) + 1],
+                    b > 0 ? masks[(b - 1) * 3] : 0u, b > 0 ? masks[((b - 1) * 3) + 1] : 0u,
+                    b + 1 < batchCount ? masks[(b + 1) * 3] & 1u : 0u,
+                    b == batchCount - 1, Math.Min(BitCount, textSpan.Length - b * BitCount),
+                    b > 0, preserveTrailingDots,
+                    out uint current, out uint parent, out uint separatorDuplicate, out uint trailingDot);
+                dirty |= current | parent | separatorDuplicate | trailingDot;
             }
+
+            if (dirty == 0)
+            {
+                AddSegment(0, textSpan.Length);
+                return CalculateLength(textSpan.Length);
+            }
+
+            hasBeenChanged |= altAny != default;
+
+            // The per-batch loop wins only when segments are long enough to
+            // amortize its per-segment bit operations; with an average
+            // segment length below ~16 chars the per-char scan is faster.
+            if (separatorTotal + 1 > (textSpan.Length >> 4))
+            {
+                return InitializeEach(ref hasBeenChanged);
+            }
+
+            int estimatedSegments = separatorTotal + 2;
+            if (estimatedSegments > segmentSpan.Length)
+            {
+                EnsureCapacity(estimatedSegments);
+            }
+
+            int segmentCharCount = 0;
+            int textIndex = textSpan.Length - 1;
+            bool isPreviousSeparatorCanonical = false;
+            bool continueIsAllDots = false;
+            int continueLength = 0;
+            for (int b = batchCount - 1; b >= 0; --b)
+            {
+                uint separator = masks[b * 3];
+                ComputeBatchMasks(
+                    separator, masks[(b * 3) + 1],
+                    b > 0 ? masks[(b - 1) * 3] : 0u, b > 0 ? masks[((b - 1) * 3) + 1] : 0u,
+                    b + 1 < batchCount ? masks[(b + 1) * 3] & 1u : 0u,
+                    b == batchCount - 1, Math.Min(BitCount, textSpan.Length - b * BitCount),
+                    b > 0, preserveTrailingDots,
+                    out uint current, out uint parent, out _, out _);
+                continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, ref continueIsAllDots, continueLength, separator, masks[(b * 3) + 2], masks[(b * 3) + 1], current, parent, preserveTrailingDots, b);
+            }
+
+            if (continueLength != 0)
+            {
+                segmentCharCount = ProcessLastContinuation(segmentCharCount, continueLength, isPreviousSeparatorCanonical);
+            }
+
+            hasBeenChanged |= CleanUp();
+            return CalculateLength(segmentCharCount);
+        }
+
+        private static void ComputeBatchMasks(
+            uint separator, uint dot,
+            uint prevSeparator, uint prevDot,
+            uint nextSeparatorBit0,
+            bool isLastBatch, int batchLength, bool hasPrev,
+            bool preserveTrailingDots,
+            out uint current, out uint parent, out uint separatorDuplicate, out uint trailingDot)
+        {
+            uint separatorWall = separator >>> 1;
+            if (isLastBatch)
+            {
+                separatorWall |= uint.MaxValue << (batchLength - 1);
+            }
+            else
+            {
+                separatorWall |= nextSeparatorBit0 << 31;
+            }
+
+            uint sepCarry = hasPrev ? prevSeparator >>> 31 : 1u;
+            current = dot & ((separator << 1) | sepCarry) & separatorWall;
+            uint dotCarry = hasPrev ? prevDot >>> 31 : 0u;
+            uint sepCarry2 = hasPrev ? prevSeparator >>> 30 : 1u << 1;
+            parent = dot & ((dot << 1) | dotCarry) & ((separator << 2) | sepCarry2) & separatorWall;
+            separatorDuplicate = separator & separatorWall;
+            trailingDot = preserveTrailingDots ? 0u : dot & separatorWall;
         }
 
         public int InitializeEach(ref bool hasBeenChanged)
@@ -284,7 +386,8 @@ public static partial class ReversePath
 
             int segmentCharCount = 0;
             var textIndex = textSpan.Length - 1;
-            var continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, 0, separator, altSeparator, dot, current, parent, preserveTrailingDots, 0);
+            bool continueIsAllDots = false;
+            var continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, ref continueIsAllDots, 0, separator, altSeparator, dot, current, parent, preserveTrailingDots, 0);
             if (continueLength != 0)
             {
                 segmentCharCount = ProcessLastContinuation(segmentCharCount, continueLength, isPreviousSeparatorCanonical);
@@ -324,10 +427,22 @@ public static partial class ReversePath
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool AreAllDots(uint dot, int loIndex, int hiIndex)
+        {
+            if (loIndex > hiIndex)
+            {
+                return true;
+            }
+
+            uint mask = (~0u << loIndex) & (hiIndex == 31 ? ~0u : (1u << (hiIndex + 1)) - 1u);
+            return (dot & mask) == mask;
+        }
+
         private bool TryProcessContinuation(
             ref int segmentCharCount,
             ref int textIndex,
             ref bool isPreviousSeparatorCanonical,
+            ref bool continueIsAllDots,
             int continueLength,
             uint separator,
             uint altSeparator,
@@ -338,23 +453,39 @@ public static partial class ReversePath
             const int BitCount = 32, BitMask = BitCount - 1;
             if (continueLength > 0)
             {
-                uint cleared = BitSpan.ZeroHighBits(separator, textIndex);
-                int separatorIndex = BitMask - BitOperations.LeadingZeroCount(cleared);
-                continueLength += (textIndex & BitMask) - separatorIndex;
-                if (separatorIndex < 0)
+                int topIndex = textIndex & BitMask;
+                int separatorIndex;
+                if (BitSpan.GetBit(separator, textIndex))
                 {
-                    remainingLength = continueLength;
-                    return true;
+                    // Separator at the very top of this batch: the continuing
+                    // segment starts in the batch above, so it contributes
+                    // no characters here.
+                    separatorIndex = topIndex;
+                }
+                else
+                {
+                    uint cleared = BitSpan.ZeroHighBits(separator, textIndex);
+                    separatorIndex = BitMask - BitOperations.LeadingZeroCount(cleared);
+                    continueLength += topIndex - separatorIndex;
+                    if (separatorIndex < 0)
+                    {
+                        continueIsAllDots &= AreAllDots(dot, 0, topIndex);
+                        textIndex = loopLowerLimit - 1;
+                        remainingLength = continueLength;
+                        return true;
+                    }
                 }
 
+                bool segmentIsAllDots = continueIsAllDots && AreAllDots(dot, separatorIndex + 1, topIndex);
                 textIndex = loopLowerLimit + separatorIndex - 1;
-                if (parentSegmentCount > 0)
+                if (parentSegmentCount > 0 && !segmentIsAllDots)
                 {
                     --parentSegmentCount;
                 }
                 else
                 {
-                    segmentCharCount += AddOrUniteSegment(textIndex + 1, continueLength, isPreviousSeparatorCanonical ? textIndex + 2 + continueLength : -1);
+                    int segmentStart = textIndex + 2;
+                    segmentCharCount += AddOrUniteSegment(segmentStart, continueLength, isPreviousSeparatorCanonical ? segmentStart + continueLength + 1 : -1);
                 }
 
                 isPreviousSeparatorCanonical = !BitSpan.GetBit(altSeparator, textIndex + 1);
@@ -365,16 +496,19 @@ public static partial class ReversePath
                 int preDotIndex = BitMask - BitOperations.LeadingZeroCount(~dot);
                 if (preDotIndex < 0)
                 {
+                    continueIsAllDots = true;
                     textIndex = loopLowerLimit - 1;
                     remainingLength = continueLength - BitCount;
                     return true;
                 }
                 else if (BitSpan.GetBit(separator, preDotIndex))
                 {
-                    if (endsWithSeparator || segmentCount != 0)
-                    {
-                        segmentCharCount += AddOrUniteSegment(loopLowerLimit + preDotIndex + 1, textIndex - loopLowerLimit - preDotIndex, isPreviousSeparatorCanonical ? textIndex + 2 - continueLength : -1);
-                    }
+                    // The dot segment extends into the batches above;
+                    // -continueLength is its length there, so add this
+                    // batch's portion on top of it.
+                    int dotSegmentStart = loopLowerLimit + preDotIndex + 1;
+                    int dotSegmentLength = -continueLength + (textIndex - loopLowerLimit - preDotIndex);
+                    segmentCharCount += AddOrUniteSegment(dotSegmentStart, dotSegmentLength, isPreviousSeparatorCanonical ? textIndex + 2 - continueLength : -1);
 
                     textIndex = loopLowerLimit + preDotIndex - 1;
                     isPreviousSeparatorCanonical = !BitSpan.GetBit(altSeparator, preDotIndex);
@@ -389,14 +523,19 @@ public static partial class ReversePath
             return false;
         }
 
-        private int ProcessLoop(ref int segmentCharCount, ref int textIndex, ref bool isPreviousSeparatorCanonical, int continueLength, uint separator, uint altSeparator, uint dot, uint current, uint parent, bool preserveTrailingDots, int batchIndex)
+        private int ProcessLoop(ref int segmentCharCount, ref int textIndex, ref bool isPreviousSeparatorCanonical, ref bool continueIsAllDots, int continueLength, uint separator, uint altSeparator, uint dot, uint current, uint parent, bool preserveTrailingDots, int batchIndex)
         {
             const int BitCount = 32, BitMask = BitCount - 1;
             int loopLowerLimit = batchIndex * BitCount;
             int loopUpperLimit = loopLowerLimit + BitCount;
             uint any = separator | current | parent;
+            if (continueLength == 0)
+            {
+                continueIsAllDots = false;
+            }
+
             if (continueLength != 0 &&
-                TryProcessContinuation(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, continueLength, separator, altSeparator, dot, loopLowerLimit, out int remainingLength))
+                TryProcessContinuation(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, ref continueIsAllDots, continueLength, separator, altSeparator, dot, loopLowerLimit, out int remainingLength))
             {
                 return remainingLength;
             }
@@ -433,6 +572,7 @@ public static partial class ReversePath
                     {
                         if (preserveTrailingDots || !BitSpan.GetBit(dot, textIndex))
                         {
+                            continueIsAllDots = preserveTrailingDots && AreAllDots(dot, 0, textIndex & BitMask);
                             var answer = (textIndex & BitMask) + 1;
                             textIndex = loopLowerLimit - 1;
                             return answer;
@@ -440,45 +580,51 @@ public static partial class ReversePath
                         else
                         {
                             var dotCleared = BitSpan.ZeroHighBits(~dot, textIndex);
-                            var preDotIndex = BitMask - BitOperations.LeadingZeroCount(dotCleared);
-                            if (preDotIndex < 0)
+                            var noSeparatorPreDotIndex = BitMask - BitOperations.LeadingZeroCount(dotCleared);
+                            if (noSeparatorPreDotIndex < 0)
                             {
+                                continueIsAllDots = true;
                                 var answer = -1 - (textIndex & BitMask);
                                 textIndex = loopLowerLimit - 1;
                                 return answer;
                             }
 
+                            continueIsAllDots = false;
                             textIndex = loopLowerLimit - 1;
-                            return preDotIndex + 1;
+                            return noSeparatorPreDotIndex + 1;
                         }
                     }
 
-                    if (parentSegmentCount > 0)
+                    // A segment consisting only of 3+ dots is kept as-is and
+                    // does not consume a pending ".." (matching InitializeEach);
+                    // every other segment is cancelled by a pending "..".
+                    bool segmentIsAllDots = false;
+                    int preDotIndex = -1;
+                    if (BitSpan.GetBit(dot, textIndex))
+                    {
+                        var dotCleared = BitSpan.ZeroHighBits(~dot, textIndex);
+                        preDotIndex = BitMask - BitOperations.LeadingZeroCount(dotCleared);
+                        segmentIsAllDots = preDotIndex == separatorIndex;
+                    }
+
+                    if (parentSegmentCount > 0 && !segmentIsAllDots)
                     {
                         --parentSegmentCount;
                     }
                     else
                     {
                         hasLeadingCurrentSegment = false;
-                        if (preserveTrailingDots || !BitSpan.GetBit(dot, textIndex))
+                        if (segmentIsAllDots)
+                        {
+                            segmentCharCount += AddOrUniteSegment(loopLowerLimit + separatorIndex + 1, textIndex - loopLowerLimit - separatorIndex, isPreviousSeparatorCanonical ? textIndex + 2 : -1);
+                        }
+                        else if (preserveTrailingDots || !BitSpan.GetBit(dot, textIndex))
                         {
                             segmentCharCount += AddOrUniteSegment(loopLowerLimit + separatorIndex + 1, textIndex - loopLowerLimit - separatorIndex, isPreviousSeparatorCanonical ? textIndex + 2 : -1);
                         }
                         else
                         {
-                            var dotCleared = BitSpan.ZeroHighBits(~dot, textIndex);
-                            var preDotIndex = BitMask - BitOperations.LeadingZeroCount(dotCleared);
-                            if (preDotIndex == separatorIndex)
-                            {
-                                if (endsWithSeparator || segmentCount != 0)
-                                {
-                                    segmentCharCount += AddOrUniteSegment(loopLowerLimit + separatorIndex + 1, textIndex - loopLowerLimit - separatorIndex, isPreviousSeparatorCanonical ? textIndex + 2 : -1);
-                                }
-                            }
-                            else
-                            {
-                                segmentCharCount += AddSegment(loopLowerLimit + separatorIndex + 1, preDotIndex - loopLowerLimit - separatorIndex);
-                            }
+                            segmentCharCount += AddSegment(loopLowerLimit + separatorIndex + 1, preDotIndex - separatorIndex);
                         }
                     }
 
@@ -644,17 +790,17 @@ public static partial class ReversePath
         {
             if (++segmentCount > segmentSpan.Length)
             {
-                EnsureCapacity();
+                EnsureCapacity(segmentCount);
             }
 
             segmentSpan[segmentCount - 1] = new(offset, length);
             return length;
         }
 
-        private void EnsureCapacity()
+        private void EnsureCapacity(int minCapacity)
         {
             var oldRental = rentalArray;
-            var newRental = ArrayPool<long>.Shared.Rent((int)BitOperations.RoundUpToPowerOf2((uint)segmentCount));
+            var newRental = ArrayPool<long>.Shared.Rent((int)BitOperations.RoundUpToPowerOf2((uint)minCapacity));
             var newSpan = MemoryMarshal.Cast<long, ValueTuple<int, int>>(newRental.AsSpan());
             segmentSpan.CopyTo(newSpan);
             if (oldRental is not null)

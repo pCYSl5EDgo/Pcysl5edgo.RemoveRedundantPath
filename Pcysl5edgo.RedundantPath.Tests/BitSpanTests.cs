@@ -126,4 +126,46 @@ public class BitSpanTests
         Assert.AreEqual(64, clean.Length);
         Assert.IsTrue(ReferenceEquals(clean, ReversePath.RemoveRedundantSegmentsWindows(clean, forceEach: false)));
     }
+
+    [TestMethod]
+    public void RemoveRedundantSegmentsWindows_DotOnlySegments_AreKeptAndDoNotConsumeParent()
+    {
+        // A segment of 3+ dots is kept as-is and does not cancel a pending
+        // ".." (the ".." cancels the preceding normal segment instead).
+        // The SIMD path used to drop such segments in both cases below.
+        Assert.AreEqual(@"...\b", ReversePath.RemoveRedundantSegmentsWindows(@"a\...\..\b", forceEach: false));
+        Assert.AreEqual(@"a\...", ReversePath.RemoveRedundantSegmentsWindows(@"a\.../.", forceEach: false));
+        Assert.AreEqual(@"\\\\...\b\.a\a", ReversePath.RemoveRedundantSegmentsWindows(@"\\//.\.../..\b\\.a/a", forceEach: false));
+    }
+
+    [TestMethod]
+    public void RemoveRedundantSegmentsWindows_LengthGT32_CrossBatchParentCurrentAndDotSegments()
+    {
+        // ".." segment spanning the 32-char chunk boundary cancels the first segment.
+        string parent = new string('a', 31) + @"\..\" + new string('b', 31);
+        Assert.AreEqual(new string('b', 31), ReversePath.RemoveRedundantSegmentsWindows(parent, forceEach: false));
+
+        // "." segment spanning the boundary is removed without cancelling anything.
+        string current = new string('a', 31) + @"\.\" + new string('b', 31);
+        Assert.AreEqual(new string('a', 31) + @"\" + new string('b', 31), ReversePath.RemoveRedundantSegmentsWindows(current, forceEach: false));
+
+        // "..." segment crossing the boundary is kept and does not consume the pending "..".
+        string dots = new string('a', 30) + @"\.../..\" + new string('b', 10);
+        Assert.AreEqual(@"...\" + new string('b', 10), ReversePath.RemoveRedundantSegmentsWindows(dots, forceEach: false));
+
+        // Same, but on a device path (trailing dots preserved) with a 4-dot segment.
+        string deviceDots = @"\\.\C:\" + new string('a', 28) + @"\..../..\" + new string('b', 10);
+        Assert.AreEqual(@"\\.\C:\....\" + new string('b', 10), ReversePath.RemoveRedundantSegmentsWindows(deviceDots, forceEach: false));
+    }
+
+    [TestMethod]
+    public void RemoveRedundantSegmentsWindows_LongPathBeyondStackMasks()
+    {
+        // More than 32 batches: the batch masks come from ArrayPool.
+        string clean = @"C:\" + new string('a', 2000);
+        Assert.IsTrue(ReferenceEquals(clean, ReversePath.RemoveRedundantSegmentsWindows(clean, forceEach: false)));
+
+        string dirty = @"C:\" + new string('a', 2000) + @"\..\b";
+        Assert.AreEqual(@"C:\b", ReversePath.RemoveRedundantSegmentsWindows(dirty, forceEach: false));
+    }
 }
