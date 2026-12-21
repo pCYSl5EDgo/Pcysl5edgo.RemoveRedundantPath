@@ -139,8 +139,38 @@ public static class BitSpan
         Debug.Assert((uint)(length - 1) < 31u);
         uint separator = 0, dotMask = 0;
         int i = 0;
-        if (Vector128.IsHardwareAccelerated && length >= 16)
+        if (Vector256.IsHardwareAccelerated && length >= Vector256<ushort>.Count)
         {
+            int tail = length - Vector256<ushort>.Count;
+            ScanVector256Unix(ref source, 0, out uint headSeparator, out uint headDot);
+            if (tail == 0)
+            {
+                dot = headDot;
+                return headSeparator;
+            }
+
+            ScanVector256Unix(ref source, (nuint)tail, out uint tailSeparator, out uint tailDot);
+            dot = headDot | (tailDot << tail);
+            return headSeparator | (tailSeparator << tail);
+        }
+
+        if (Vector128.IsHardwareAccelerated && length >= Vector128<ushort>.Count)
+        {
+            if (length <= 2 * Vector128<ushort>.Count)
+            {
+                int tail = length - Vector128<ushort>.Count;
+                ScanVector128Unix(ref source, 0, out uint headSeparator, out uint headDot);
+                if (tail == 0)
+                {
+                    dot = headDot;
+                    return headSeparator;
+                }
+
+                ScanVector128Unix(ref source, (nuint)tail, out uint tailSeparator, out uint tailDot);
+                dot = headDot | (tailDot << tail);
+                return headSeparator | (tailSeparator << tail);
+            }
+
             for (; i + Vector128<ushort>.Count < length; i += Vector128<ushort>.Count)
             {
                 ScanVector128Unix(ref source, (nuint)i, out uint chunkSeparator, out uint chunkDot);
@@ -182,6 +212,17 @@ public static class BitSpan
             Vector128.Equals(v, Vector128.Create((ushort)'.'))).ExtractMostSignificantBits();
         separator = (byte)compound;
         dot = compound >>> 8;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ScanVector256Unix(ref ushort source, nuint offset, out uint separator, out uint dot)
+    {
+        var v = Vector256.LoadUnsafe(ref source, offset);
+        var compound = Vector256.Narrow(
+            Vector256.Equals(v, Vector256.Create((ushort)'/')),
+            Vector256.Equals(v, Vector256.Create((ushort)'.'))).ExtractMostSignificantBits();
+        separator = compound & 0xFFFFu;
+        dot = compound >>> 16;
     }
 
     public static uint Get(ReadOnlySpan<char> source, out uint dot, out uint altSeparator)
@@ -272,8 +313,42 @@ public static class BitSpan
     {
         Debug.Assert((uint)(length - 1) < 31u);
         uint separator = 0, dotMask = 0, altSeparatorMask = 0;
-        if (Vector128.IsHardwareAccelerated && length >= 16)
+        if (Vector256.IsHardwareAccelerated && length >= Vector256<ushort>.Count)
         {
+            int tail = length - Vector256<ushort>.Count;
+            ScanVector256Windows(ref source, 0, out uint headSeparator, out uint headDot, out uint headAlt);
+            if (tail == 0)
+            {
+                dot = headDot;
+                altSeparator = headAlt;
+                return headSeparator;
+            }
+
+            ScanVector256Windows(ref source, (nuint)tail, out uint tailSeparator, out uint tailDot, out uint tailAlt);
+            altSeparator = headAlt | (tailAlt << tail);
+            dot = headDot | (tailDot << tail);
+            return headSeparator | (tailSeparator << tail);
+        }
+
+        if (Vector128.IsHardwareAccelerated && length >= Vector128<ushort>.Count)
+        {
+            if (length <= 2 * Vector128<ushort>.Count)
+            {
+                int tail = length - Vector128<ushort>.Count;
+                ScanVector128Windows(ref source, 0, out uint headSeparator, out uint headDot, out uint headAlt);
+                if (tail == 0)
+                {
+                    dot = headDot;
+                    altSeparator = headAlt;
+                    return headSeparator;
+                }
+
+                ScanVector128Windows(ref source, (nuint)tail, out uint tailSeparator, out uint tailDot, out uint tailAlt);
+                altSeparator = headAlt | (tailAlt << tail);
+                dot = headDot | (tailDot << tail);
+                return headSeparator | (tailSeparator << tail);
+            }
+
             for (int i = 0; i + Vector128<ushort>.Count < length; i += Vector128<ushort>.Count)
             {
                 ScanVector128Windows(ref source, (nuint)i, out uint chunkSeparator, out uint chunkDot, out uint chunkAlt);
@@ -324,6 +399,19 @@ public static class BitSpan
         altSeparator = vSlash.ExtractMostSignificantBits();
         dot = compound >>> 8;
         separator = (byte)compound;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ScanVector256Windows(ref ushort source, nuint offset, out uint separator, out uint dot, out uint altSeparator)
+    {
+        var v = Vector256.LoadUnsafe(ref source, offset);
+        var vSlash = Vector256.Equals(v, Vector256.Create((ushort)'/'));
+        var vBackslash = Vector256.Equals(v, Vector256.Create((ushort)'\\'));
+        var vDot = Vector256.Equals(v, Vector256.Create((ushort)'.'));
+        var compound = Vector256.Narrow(vSlash | vBackslash, vDot).ExtractMostSignificantBits();
+        altSeparator = vSlash.ExtractMostSignificantBits();
+        dot = compound >>> 16;
+        separator = compound & 0xFFFFu;
     }
 
     /// <summary>

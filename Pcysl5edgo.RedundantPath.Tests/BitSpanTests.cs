@@ -168,4 +168,80 @@ public class BitSpanTests
         string dirty = @"C:\" + new string('a', 2000) + @"\..\b";
         Assert.AreEqual(@"C:\b", ReversePath.RemoveRedundantSegmentsWindows(dirty, forceEach: false));
     }
+
+    // Length-limited Get uses overlapping head/tail scans for length >= 8
+    // (Vector128) and >= 16 (Vector256); prefixes cover the scalar (<8),
+    // exact-fit (8, 16), and overlapping tail lengths.
+    private const string LengthInput = "ab/de\\g.ijklmnopqr/tu\\wxy.z01234";
+
+    [DataTestMethod]
+    [DataRow(1)]
+    [DataRow(7)]
+    [DataRow(8)]
+    [DataRow(9)]
+    [DataRow(12)]
+    [DataRow(15)]
+    [DataRow(16)]
+    [DataRow(17)]
+    [DataRow(24)]
+    [DataRow(31)]
+    public void GetUnixLength_OverlapScans_MatchScalarScan(int length)
+    {
+        uint expectedSeparator = 0, expectedDot = 0;
+        for (int i = 0; i < length; i++)
+        {
+            if (LengthInput[i] == '/')
+            {
+                expectedSeparator |= 1u << i;
+            }
+
+            if (LengthInput[i] == '.')
+            {
+                expectedDot |= 1u << i;
+            }
+        }
+
+        uint separator = BitSpan.Get(LengthInput.AsSpan(), out uint dot, length);
+
+        Assert.AreEqual(expectedSeparator, separator);
+        Assert.AreEqual(expectedDot, dot);
+    }
+
+    [DataTestMethod]
+    [DataRow(1)]
+    [DataRow(7)]
+    [DataRow(8)]
+    [DataRow(9)]
+    [DataRow(12)]
+    [DataRow(15)]
+    [DataRow(16)]
+    [DataRow(17)]
+    [DataRow(24)]
+    [DataRow(31)]
+    public void GetWindowsLength_OverlapScans_MatchScalarScan(int length)
+    {
+        uint expectedSeparator = 0, expectedDot = 0, expectedAlt = 0;
+        for (int i = 0; i < length; i++)
+        {
+            switch (LengthInput[i])
+            {
+                case '/':
+                    expectedSeparator |= 1u << i;
+                    expectedAlt |= 1u << i;
+                    break;
+                case '\\':
+                    expectedSeparator |= 1u << i;
+                    break;
+                case '.':
+                    expectedDot |= 1u << i;
+                    break;
+            }
+        }
+
+        uint separator = BitSpan.Get(LengthInput.AsSpan(), out uint dot, out uint altSeparator, length);
+
+        Assert.AreEqual(expectedSeparator, separator);
+        Assert.AreEqual(expectedDot, dot);
+        Assert.AreEqual(expectedAlt, altSeparator);
+    }
 }
