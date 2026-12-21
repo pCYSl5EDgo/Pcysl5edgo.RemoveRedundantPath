@@ -107,4 +107,23 @@ public class BitSpanTests
         string actual = ReversePath.RemoveRedundantSegmentsWindows(input, forceEach: false);
         Assert.IsTrue(ReferenceEquals(input, actual));
     }
+
+    [TestMethod]
+    public void RemoveRedundantSegmentsWindows_Length64Boundary_DetectsCrossChunkRedundancy()
+    {
+        // Double backslash spanning indices 31 and 32 (exact 32-char chunk boundary for length 64).
+        string dupSep = new string('a', 31) + @"\\" + new string('b', 31);
+        Assert.AreEqual(64, dupSep.Length);
+        Assert.AreEqual(new string('a', 31) + @"\" + new string('b', 31), ReversePath.RemoveRedundantSegmentsWindows(dupSep, forceEach: false));
+
+        // Dot followed by backslash spanning indices 31 and 32.
+        string trailingDot = new string('a', 31) + @".\" + new string('b', 31);
+        Assert.AreEqual(64, trailingDot.Length);
+        Assert.AreEqual(new string('a', 31) + @"\" + new string('b', 31), ReversePath.RemoveRedundantSegmentsWindows(trailingDot, forceEach: false));
+
+        // Clean 64-char path should preserve the original instance.
+        string clean = new string('a', 31) + @"\" + new string('b', 32);
+        Assert.AreEqual(64, clean.Length);
+        Assert.IsTrue(ReferenceEquals(clean, ReversePath.RemoveRedundantSegmentsWindows(clean, forceEach: false)));
+    }
 }

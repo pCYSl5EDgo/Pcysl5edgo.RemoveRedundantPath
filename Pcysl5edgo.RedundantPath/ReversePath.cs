@@ -106,7 +106,6 @@ public static partial class ReversePath
         }
     }
 
-    [SkipLocalsInit]
     public static string RemoveRedundantSegmentsWindows(string? path, bool forceEach = false)
     {
         if (string.IsNullOrEmpty(path))
@@ -126,6 +125,17 @@ public static partial class ReversePath
             return path;
         }
 
+        return RemoveRedundantSegmentsWindowsCore(path, span, prefix, hasAltSeparator, forceEach);
+    }
+
+    [SkipLocalsInit]
+    private static string RemoveRedundantSegmentsWindowsCore(
+        string path,
+        ReadOnlySpan<char> span,
+        WindowsInfo.Prefix prefix,
+        bool hasAltSeparator,
+        bool forceEach)
+    {
         bool startsWithSeparator = false;
         byte drivePrefix = 0;
         span = span[WindowsInfo.CalculateLength(prefix)..];
@@ -160,27 +170,38 @@ public static partial class ReversePath
         }
 
         const string separators = @"\/";
-        int lengthBeforeTrimStart = span.Length;
-        span = span.TrimStart(separators);
-        startsWithSeparator |= span.Length != lengthBeforeTrimStart;
+        if (!span.IsEmpty && span[0] is '\\' or '/')
+        {
+            span = span.TrimStart(separators);
+            startsWithSeparator = true;
+        }
 
-        int lengthBeforeTrimEnd = span.Length;
-        span = span.TrimEnd(separators);
-        bool endsWithSeparator = span.Length != lengthBeforeTrimEnd;
+        bool endsWithSeparator = false;
+        if (!span.IsEmpty && span[^1] is '\\' or '/')
+        {
+            span = span.TrimEnd(separators);
+            endsWithSeparator = true;
+        }
 
         // Non-device paths ignore trailing sequences of 3 or more dots (e.g., "foo..." -> "foo").
-        if (!endsWithSeparator && !WindowsInfo.ShouldPreserveTrailingDots(prefix))
+        if (!endsWithSeparator && !span.IsEmpty && span[^1] == '.' && !WindowsInfo.ShouldPreserveTrailingDots(prefix))
         {
             var trimmed = span.TrimEnd('.');
             if (span.Length - trimmed.Length >= 3)
             {
-                span = trimmed.TrimEnd(separators);
-                endsWithSeparator = span.Length != trimmed.Length;
+                if (!trimmed.IsEmpty && trimmed[^1] is '\\' or '/')
+                {
+                    span = trimmed.TrimEnd(separators);
+                    endsWithSeparator = true;
+                }
+                else
+                {
+                    span = trimmed;
+                }
             }
         }
 
-        int maxSegmentCapacity = ((span.Length + 3) >> 2) << 1;
-        Span<long> stackBuffer = stackalloc long[maxSegmentCapacity <= 32 ? maxSegmentCapacity : 32];
+        Span<long> stackBuffer = stackalloc long[32];
         var info = new WindowsInfo(span, MemoryMarshal.Cast<long, ValueTuple<int, int>>(stackBuffer), startsWithSeparator, endsWithSeparator, prefix, drivePrefix, server, volume);
         try
         {

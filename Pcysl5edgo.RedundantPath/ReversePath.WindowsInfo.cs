@@ -60,7 +60,7 @@ public static partial class ReversePath
             rentalArray = default;
             this.startsWithSeparator = startsWithSeparator;
             this.endsWithSeparator = endsWithSeparator;
-            ArgumentOutOfRangeException.ThrowIfGreaterThan((byte)prefix, 5);
+            Debug.Assert((byte)prefix <= 5);
             this.prefix = prefix;
             this.drivePrefix = drivePrefix;
             server = uncServer;
@@ -83,13 +83,55 @@ public static partial class ReversePath
                 hasBeenChanged |= CleanUp();
                 return CalculateLength(0);
             }
+            else if (textSpan.Length < 16)
+            {
+                return InitializeEach(ref hasBeenChanged);
+            }
             else if (textSpan.Length <= 32)
             {
                 return InitializeSimdLTE32(ref hasBeenChanged);
             }
             else
             {
+                if (IsCleanSimdGT32(textSpan))
+                {
+                    AddSegment(0, textSpan.Length);
+                    return CalculateLength(textSpan.Length);
+                }
+
                 return InitializeEach(ref hasBeenChanged);
+            }
+        }
+
+        private static bool IsCleanSimdGT32(ReadOnlySpan<char> span)
+        {
+            Debug.Assert(span.Length > 32);
+            if (span[^1] == '.')
+            {
+                return false;
+            }
+
+            ref ushort sourceRef = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(span));
+            int i = 0;
+            uint prevSepBit = 0, prevDotBit = 0;
+            for (; i + 32 < span.Length; i += 32)
+            {
+                uint sep = BitSpan.Get(ref Unsafe.Add(ref sourceRef, i), out uint dot, out uint alt);
+                if ((alt | (((sep << 1) | prevSepBit) & sep) | (((dot << 1) | prevDotBit) & sep)) != 0)
+                {
+                    return false;
+                }
+
+                prevSepBit = sep >>> 31;
+                prevDotBit = dot >>> 31;
+            }
+
+            {
+                int lastOffset = span.Length - 32;
+                uint sep = BitSpan.Get(ref Unsafe.Add(ref sourceRef, lastOffset), out uint dot, out uint alt);
+                uint lastPrevSep = lastOffset == i ? prevSepBit : 0u;
+                uint lastPrevDot = lastOffset == i ? prevDotBit : 0u;
+                return (alt | (((sep << 1) | lastPrevSep) & sep) | (((dot << 1) | lastPrevDot) & sep)) == 0;
             }
         }
 
@@ -106,9 +148,10 @@ public static partial class ReversePath
             bool isPreviousSeparatorCanonical = false;
             bool preserveTrailingDots = ShouldPreserveTrailingDots(prefix);
             int mode = ModeSeparator, segmentCharCount = 0;
+            ref char textRef = ref MemoryMarshal.GetReference(textSpan);
             for (int textIndex = textSpan.Length - 1; textIndex >= 0; --textIndex)
             {
-                char c = textSpan[textIndex];
+                char c = Unsafe.Add(ref textRef, textIndex);
                 if (mode > 0)
                 {
                     if (c is not ('/' or '\\'))
@@ -216,7 +259,7 @@ public static partial class ReversePath
             bool isPreviousSeparatorCanonical = false, preserveTrailingDots = ShouldPreserveTrailingDots(prefix);
             const uint OneBit = 1u;
 #pragma warning disable IDE0018
-            uint separator, dot, altSeparator, separatorWall, current, parent, separatorDuplicate;
+            uint separator, dot, altSeparator, separatorWall, current, parent;
 #pragma warning restore IDE0018
             if (textSpan.Length == 32)
             {
@@ -227,14 +270,21 @@ public static partial class ReversePath
                 separator = BitSpan.Get(textSpan, out dot, out altSeparator, textSpan.Length);
             }
 
-            hasBeenChanged |= altSeparator != default;
             separatorWall = BitSpan.CalculateSeparatorWall(separator, textSpan.Length - 1);
             current = dot & ((separator << 1) | OneBit) & separatorWall;
             parent = dot & (dot << 1) & ((separator << 2) | (OneBit << 1)) & separatorWall;
-            separatorDuplicate = separator & (separatorWall | (separator << 1) | OneBit);
+            uint trailingDot = preserveTrailingDots ? 0u : (dot & separatorWall);
+            if ((altSeparator | current | parent | (separator & separatorWall) | trailingDot) == 0)
+            {
+                AddSegment(0, textSpan.Length);
+                return CalculateLength(textSpan.Length);
+            }
+
+            hasBeenChanged |= altSeparator != default;
+
             int segmentCharCount = 0;
             var textIndex = textSpan.Length - 1;
-            var continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, 0, separator, altSeparator, separatorDuplicate, dot, current, parent, preserveTrailingDots, 0);
+            var continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, 0, separator, altSeparator, dot, current, parent, preserveTrailingDots, 0);
             if (continueLength != 0)
             {
                 segmentCharCount = ProcessLastContinuation(segmentCharCount, continueLength, isPreviousSeparatorCanonical);
@@ -339,7 +389,7 @@ public static partial class ReversePath
             return false;
         }
 
-        private int ProcessLoop(ref int segmentCharCount, ref int textIndex, ref bool isPreviousSeparatorCanonical, int continueLength, uint separator, uint altSeparator, uint separatorDuplicate, uint dot, uint current, uint parent, bool preserveTrailingDots, int batchIndex)
+        private int ProcessLoop(ref int segmentCharCount, ref int textIndex, ref bool isPreviousSeparatorCanonical, int continueLength, uint separator, uint altSeparator, uint dot, uint current, uint parent, bool preserveTrailingDots, int batchIndex)
         {
             const int BitCount = 32, BitMask = BitCount - 1;
             int loopLowerLimit = batchIndex * BitCount;
@@ -482,19 +532,24 @@ public static partial class ReversePath
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Prefix CalculateDevicePrefix(ReadOnlySpan<char> span, out bool hasAltSeparator)
         {
             hasAltSeparator = false;
             char first = span[0];
-            char second = span[1];
-
-            // Handle \??\ (NT object namespace prefix), which is always treated as fully qualified.
-            if (first == '\\' && second == '?')
+            if (first is not ('\\' or '/'))
             {
-                return span.Length >= 4 && span[2] == '?' && span[3] == '\\' ? Prefix.FullyQualified : Prefix.None;
+                return Prefix.None;
             }
 
-            if (first is not ('\\' or '/') || second is not ('\\' or '/'))
+            char second = span[1];
+            // Handle \??\ (NT object namespace prefix), which is always treated as fully qualified.
+            if (second == '?')
+            {
+                return first == '\\' && span.Length >= 4 && span[2] == '?' && span[3] == '\\' ? Prefix.FullyQualified : Prefix.None;
+            }
+
+            if (second is not ('\\' or '/'))
             {
                 return Prefix.None;
             }
@@ -584,6 +639,7 @@ public static partial class ReversePath
                 : (hasLeadingCurrentSegment ? 2 : 0));
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int AddSegment(int offset, int length)
         {
             if (++segmentCount > segmentSpan.Length)
@@ -610,6 +666,7 @@ public static partial class ReversePath
             segmentSpan = newSpan;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int AddOrUniteSegment(int offset, int length, int expectedOffset)
         {
             hasLeadingCurrentSegment = false;
@@ -695,16 +752,21 @@ public static partial class ReversePath
 
             if (segmentCount != 0)
             {
-                var (offset, length) = LastSegment;
-                textSpan.Slice(offset, length).CopyTo(span);
-                span = span[length..];
+                ref char destRef = ref MemoryMarshal.GetReference(span);
+                ref char sourceRef = ref MemoryMarshal.GetReference(textSpan);
+                ref var segmentRef = ref MemoryMarshal.GetReference(segmentSpan);
+                var (offset, length) = Unsafe.Add(ref segmentRef, segmentCount - 1);
+                Unsafe.CopyBlockUnaligned(ref Unsafe.As<char, byte>(ref destRef), ref Unsafe.As<char, byte>(ref Unsafe.Add(ref sourceRef, offset)), (uint)length << 1);
+                nuint destOffset = (nuint)length;
                 for (int i = segmentCount - 2; i >= 0; --i)
                 {
-                    span[0] = '\\';
-                    (offset, length) = segmentSpan[i];
-                    textSpan.Slice(offset, length).CopyTo(span[1..]);
-                    span = span[(length + 1)..];
+                    Unsafe.Add(ref destRef, destOffset) = '\\';
+                    (offset, length) = Unsafe.Add(ref segmentRef, i);
+                    Unsafe.CopyBlockUnaligned(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref destRef, destOffset + 1)), ref Unsafe.As<char, byte>(ref Unsafe.Add(ref sourceRef, offset)), (uint)length << 1);
+                    destOffset += (nuint)length + 1;
                 }
+
+                span = span[(int)destOffset..];
             }
 
             if (endsWithSeparator && (segmentCount != 0 || parentSegmentCount > 0 || hasLeadingCurrentSegment))
