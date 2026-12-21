@@ -73,12 +73,11 @@ public static class BitSpan
     /// <returns>A bitmask where each set bit indicates the position of a '/' character in the input.</returns>
     public static uint Get(ref ushort source, out uint dot)
     {
-        if (Vector512.IsHardwareAccelerated)
+        if (Avx512BW.IsSupported)
         {
             var v = Vector512.LoadUnsafe(ref source);
-            var compound = Vector512.Narrow(Vector512.Equals(v, Vector512.Create((ushort)'.')), Vector512.Equals(v, Vector512.Create((ushort)'/'))).ExtractMostSignificantBits();
-            dot = (uint)compound;
-            return (uint)(compound >>> 32);
+            dot = (uint)Avx512BW.MoveMask(Vector512.Equals(v, Vector512.Create((ushort)'.')));
+            return (uint)Avx512BW.MoveMask(Vector512.Equals(v, Vector512.Create((ushort)'/')));
         }
         else if (Vector256.IsHardwareAccelerated)
         {
@@ -240,16 +239,14 @@ public static class BitSpan
 
     public static uint Get(ref ushort source, out uint dot, out uint altSeparator)
     {
-        if (Vector512.IsHardwareAccelerated)
+        if (Avx512BW.IsSupported)
         {
             var v = Vector512.LoadUnsafe(ref source);
-            var vSlash = Vector512.Equals(v, Vector512.Create((ushort)'/'));
-            var vBackslash = Vector512.Equals(v, Vector512.Create((ushort)'\\'));
-            var vDot = Vector512.Equals(v, Vector512.Create((ushort)'.'));
-            var compound = Vector512.Narrow(vSlash | vBackslash, vDot).ExtractMostSignificantBits();
-            altSeparator = (uint)vSlash.ExtractMostSignificantBits();
-            dot = (uint)(compound >>> 32);
-            return (uint)compound;
+            uint slash = (uint)Avx512BW.MoveMask(Vector512.Equals(v, Vector512.Create((ushort)'/')));
+            uint backslash = (uint)Avx512BW.MoveMask(Vector512.Equals(v, Vector512.Create((ushort)'\\')));
+            dot = (uint)Avx512BW.MoveMask(Vector512.Equals(v, Vector512.Create((ushort)'.')));
+            altSeparator = slash;
+            return slash | backslash;
         }
         else if (Vector256.IsHardwareAccelerated)
         {
