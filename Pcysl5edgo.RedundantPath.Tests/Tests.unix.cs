@@ -31,42 +31,9 @@ public class RedundantSegmentsTests_Unix : RedundantSegmentsTestsBase
     #region Tests
     [Theory]
     [MemberData(nameof(TestPaths_Unix))]
-    public void UnixAllocOnceTest(string original, string expected)
-    {
-        var actual = ReversePath.RemoveRedundantSegmentsUnixAllocOnce(original);
-        if (ReferenceEquals(original, expected))
-        {
-            Assert.True(ReferenceEquals(expected, actual));
-        }
-        else
-        {
-            Assert.Equal(expected, actual);
-        }
-
-        Assert.Equal(actual, ReversePath.RemoveRedundantSegmentsUnixAllocOnce(actual));
-        Assert.True(ReferenceEquals(actual, ReversePath.RemoveRedundantSegmentsUnixAllocOnce(actual)));
-    }
-
-    [Theory]
-    [MemberData(nameof(TestPaths_Unix))]
     public void UnixReverseSimd32Test(string original, string expected)
     {
         var actual = ReversePath.RemoveRedundantSegmentsUnix(original, ReversePath.Kind.Simd32);
-        if (ReferenceEquals(original, expected))
-        {
-            Assert.True(ReferenceEquals(expected, actual));
-        }
-        else
-        {
-            Assert.Equal(expected, actual);
-        }
-    }
-
-    [Theory]
-    [MemberData(nameof(TestPaths_Unix))]
-    public void UnixReverseSimd64Test(string original, string expected)
-    {
-        var actual = ReversePath.RemoveRedundantSegmentsUnix(original, ReversePath.Kind.Simd64);
         if (ReferenceEquals(original, expected))
         {
             Assert.True(ReferenceEquals(expected, actual));
@@ -100,21 +67,6 @@ public class RedundantSegmentsTests_Unix : RedundantSegmentsTestsBase
     public void UnixReverseSimd32NoTrimTest(string original, string expected)
     {
         var actual = ReversePath.RemoveRedundantSegmentsUnixNoTrim(original, ReversePath.Kind.Simd32);
-        if (ReferenceEquals(original, expected))
-        {
-            Assert.True(ReferenceEquals(expected, actual));
-        }
-        else
-        {
-            Assert.Equal(expected, actual);
-        }
-    }
-
-    [Theory]
-    [MemberData(nameof(TestPaths_Unix))]
-    public void UnixReverseSimd64NoTrimTest(string original, string expected)
-    {
-        var actual = ReversePath.RemoveRedundantSegmentsUnixNoTrim(original, ReversePath.Kind.Simd64);
         if (ReferenceEquals(original, expected))
         {
             Assert.True(ReferenceEquals(expected, actual));

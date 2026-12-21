@@ -10,7 +10,6 @@ public static partial class ReversePath
     {
         Each,
         Simd32,
-        Simd64,
     }
 
     [SkipLocalsInit]
@@ -46,7 +45,6 @@ public static partial class ReversePath
             var answerLength = kind switch
             {
                 Kind.Simd32 => info.Initialize32(),
-                Kind.Simd64 => info.Initialize64(),
                 _ => info.InitializeEach(),
             };
             if (answerLength >= path.Length)
@@ -98,7 +96,6 @@ public static partial class ReversePath
             var answerLength = kind switch
             {
                 Kind.Simd32 => info.Initialize32(),
-                Kind.Simd64 => info.Initialize64(),
                 _ => info.InitializeEach(),
             };
             if (answerLength >= path.Length)

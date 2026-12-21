@@ -44,12 +44,6 @@ public class FullPathBenchmarks
     }
 
     [Benchmark]
-    public string ReverseSimd64()
-    {
-        return ReversePath.RemoveRedundantSegmentsUnix(Source, ReversePath.Kind.Simd32);
-    }
-
-    [Benchmark]
     public string ReverseEachNoTrim()
     {
         return ReversePath.RemoveRedundantSegmentsUnixNoTrim(Source, ReversePath.Kind.Each);
@@ -61,17 +55,6 @@ public class FullPathBenchmarks
         return ReversePath.RemoveRedundantSegmentsUnixNoTrim(Source, ReversePath.Kind.Simd32);
     }
 
-    [Benchmark]
-    public string ReverseSimd64NoTrim()
-    {
-        return ReversePath.RemoveRedundantSegmentsUnixNoTrim(Source, ReversePath.Kind.Simd32);
-    }
-
-    [Benchmark]
-    public string AllocOnce()
-    {
-        return ReversePath.RemoveRedundantSegmentsUnixAllocOnce(Source);
-    }
 #endif
 
     [Benchmark(Baseline = true)]
