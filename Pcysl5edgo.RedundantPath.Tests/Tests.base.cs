@@ -1,4 +1,4 @@
-/*
+﻿/*
 The MIT License (MIT)
 
 Copyright (c) .NET Foundation and Contributors
@@ -35,14 +35,14 @@ public class RedundantSegmentsTestsBase
         var actual = ReversePath.RemoveRedundantSegmentsWindows(original, false);
         if (ReferenceEquals(original, expected))
         {
-            Assert.True(ReferenceEquals(original, actual));
+            Assert.IsTrue(ReferenceEquals(original, actual));
         }
         else
         {
-            Assert.Equal(expected, actual);
+            Assert.AreEqual(expected, actual);
         }
 
-        Assert.True(ReferenceEquals(actual, ReversePath.RemoveRedundantSegmentsWindows(actual, false)));
+        Assert.IsTrue(ReferenceEquals(actual, ReversePath.RemoveRedundantSegmentsWindows(actual, false)));
     }
 
     private static void TestWindowsEach(string original, string expected)
@@ -50,14 +50,14 @@ public class RedundantSegmentsTestsBase
         var actual = ReversePath.RemoveRedundantSegmentsWindows(original, true);
         if (ReferenceEquals(original, expected))
         {
-            Assert.True(ReferenceEquals(original, actual));
+            Assert.IsTrue(ReferenceEquals(original, actual));
         }
         else
         {
-            Assert.Equal(expected, actual);
+            Assert.AreEqual(expected, actual);
         }
 
-        Assert.True(ReferenceEquals(actual, ReversePath.RemoveRedundantSegmentsWindows(actual, true)));
+        Assert.IsTrue(ReferenceEquals(actual, ReversePath.RemoveRedundantSegmentsWindows(actual, true)));
     }
 
     #endregion

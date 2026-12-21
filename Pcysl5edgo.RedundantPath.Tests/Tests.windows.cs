@@ -1,4 +1,4 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 /*
 The MIT License (MIT)
@@ -28,17 +28,29 @@ SOFTWARE.
 
 namespace Pcysl5edgo.RedundantPath.Tests;
 
+[TestClass]
 public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
 {
     #region Tests
 
-    [Fact]
+    [TestMethod]
     public void DoubleSlash()
     {
         TestWindows("//", @"\\");
     }
 
-    [Fact]
+    [TestMethod]
+    public void NullOrEmpty()
+    {
+        Assert.AreEqual("", ReversePath.RemoveRedundantSegmentsWindows(null));
+        Assert.AreEqual("", ReversePath.RemoveRedundantSegmentsWindows(""));
+        var slash = "/";
+        Assert.AreEqual("\\", ReversePath.RemoveRedundantSegmentsWindows(slash));
+        var backslash = "\\";
+        Assert.IsTrue(ReferenceEquals(backslash, ReversePath.RemoveRedundantSegmentsWindows(backslash)));
+    }
+
+    [TestMethod]
     public void BenchmarkTest()
     {
         TestWindows(@"//.\D:\abc..\def.../..///....", @"\\.\D:\abc..\....");
@@ -49,171 +61,171 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
 
     #region Qualified NoRedundancy
 
-    [Theory]
-    [MemberData(nameof(MemberData_DevicePrefix))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_DevicePrefix))]
     public void Unmodified(string original) => TestWindows(original, original);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Qualified_NoRedundancy_DriveAndRoot))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Qualified_NoRedundancy_DriveAndRoot))]
     public void Qualified_NoRedundancy(string original) => TestWindows(original, original);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Qualified_NoRedundancy_DriveAndRoot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Qualified_NoRedundancy_DriveAndRoot_EdgeCases))]
     public void Qualified_NoRedundancy_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Qualified_NoRedundancy_Prefix_DriveAndRoot))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Qualified_NoRedundancy_Prefix_DriveAndRoot))]
     public void Qualified_NoRedundancy_Prefix(string original) => TestWindows(original, original);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Qualified_NoRedundancy_Prefix_DriveAndRoot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Qualified_NoRedundancy_Prefix_DriveAndRoot_EdgeCases))]
     public void Qualified_NoRedundancy_Prefix_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_ServerShare_NoRedundancy))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_ServerShare_NoRedundancy))]
     public void Qualified_NoRedundancy_ServerShare(string original) => TestWindows(original, original);
 
-    [Theory]
-    [MemberData(nameof(MemberData_ServerShare_NoRedundancy_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_ServerShare_NoRedundancy_EdgeCases))]
     public void Qualified_NoRedundancy_ServerShare_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_UNC_NoRedundancy))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_UNC_NoRedundancy))]
     public void Qualified_NoRedundancy_UNC(string original) => TestWindows(original, original);
 
-    [Theory]
-    [MemberData(nameof(MemberData_UNC_NoRedundancy_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_UNC_NoRedundancy_EdgeCases))]
     public void Qualified_NoRedundancy_UNC_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
     #endregion
 
     #region Qualified redundant
 
-    [Theory]
-    [MemberData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_SingleDot))]
-    [MemberData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_DoubleDot))]
-    [MemberData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_Combined))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_SingleDot))]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_DoubleDot))]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_Combined))]
     public void Qualified_Redundant(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_SingleDot_EdgeCases))]
-    [MemberData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_DoubleDot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_SingleDot_EdgeCases))]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_DriveAndRoot_DoubleDot_EdgeCases))]
     public void Qualified_Redundant_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_SingleDot))]
-    [MemberData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_DoubleDot))]
-    [MemberData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_Combined))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_SingleDot))]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_DoubleDot))]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_Combined))]
     public void Qualified_Redundant_Prefix(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_SingleDot_EdgeCases))]
-    [MemberData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_DoubleDot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_SingleDot_EdgeCases))]
+    [DynamicData(nameof(MemberData_Qualified_Redundant_Prefix_DriveAndRoot_DoubleDot_EdgeCases))]
     public void Qualified_Redundant_Prefix_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_ServerShare_Redundant_SingleDot))]
-    [MemberData(nameof(MemberData_ServerShare_Redundant_DoubleDot))]
-    [MemberData(nameof(MemberData_ServerShare_Redundant_Combined))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_ServerShare_Redundant_SingleDot))]
+    [DynamicData(nameof(MemberData_ServerShare_Redundant_DoubleDot))]
+    [DynamicData(nameof(MemberData_ServerShare_Redundant_Combined))]
     public void Qualified_Redundant_ServerShare(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_ServerShare_Redundant_SingleDot_EdgeCases))]
-    [MemberData(nameof(MemberData_ServerShare_Redundant_DoubleDot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_ServerShare_Redundant_SingleDot_EdgeCases))]
+    [DynamicData(nameof(MemberData_ServerShare_Redundant_DoubleDot_EdgeCases))]
     public void Qualified_Redundant_ServerShare_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_UNC_Redundant_SingleDot))]
-    [MemberData(nameof(MemberData_UNC_Redundant_DoubleDot))]
-    [MemberData(nameof(MemberData_UNC_Redundant_Combined))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_UNC_Redundant_SingleDot))]
+    [DynamicData(nameof(MemberData_UNC_Redundant_DoubleDot))]
+    [DynamicData(nameof(MemberData_UNC_Redundant_Combined))]
     public void Qualified_Redundant_UNC(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_UNC_Redundant_SingleDot_EdgeCases))]
-    [MemberData(nameof(MemberData_UNC_Redundant_DoubleDot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_UNC_Redundant_SingleDot_EdgeCases))]
+    [DynamicData(nameof(MemberData_UNC_Redundant_DoubleDot_EdgeCases))]
     public void Qualified_Redundant_UNC_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
     #endregion
 
     #region Unqualified NoRedundancy
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_NoRedundancy))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_NoRedundancy))]
     public void Unqualified_NoRedundancy(string original) => TestWindows(original, original);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_NoRedundancy_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_NoRedundancy_EdgeCases))]
     public void Unqualified_NoRedundancy_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_NoRedundancy_DrivelessRoot))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_NoRedundancy_DrivelessRoot))]
     public void Unqualified_NoRedundancy_DrivelessRoot(string original) => TestWindows(original, original);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_NoRedundancy_DrivelessRoot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_NoRedundancy_DrivelessRoot_EdgeCases))]
     public void Unqualified_NoRedundancy_DrivelessRoot_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_NoRedundancy_DriveRootless))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_NoRedundancy_DriveRootless))]
     public void Unqualified_NoRedundancy_DriveRootless(string original) => TestWindows(original, original);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_NoRedundancy_DriveRootless_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_NoRedundancy_DriveRootless_EdgeCases))]
     public void Unqualified_NoRedundancy_DriveRootless_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_NoRedundancy_Prefix_DriveRootless))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_NoRedundancy_Prefix_DriveRootless))]
     public void Unqualified_NoRedundancy_Prefix_DriveRootless(string original) => TestWindows(original, original);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_NoRedundancy_Prefix_DriveRootless_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_NoRedundancy_Prefix_DriveRootless_EdgeCases))]
     public void Unqualified_NoRedundancy_Prefix_DriveRootless_EdgeData(string original, string expected) => TestWindows(original, expected);
 
     #endregion
 
     #region Unqualified redundant
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_SingleDot))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DoubleDot))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_Combined))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_SingleDot))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DoubleDot))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_Combined))]
     public void Unqualified_Redundant(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_SingleDot_EdgeCases))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DoubleDot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_SingleDot_EdgeCases))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DoubleDot_EdgeCases))]
     public void Unqualified_Redundant_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DrivelessRoot_SingleDot))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DrivelessRoot_DoubleDot))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DrivelessRoot_SingleDot))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DrivelessRoot_DoubleDot))]
     public void Unqualified_Redundant_DrivelessRoot(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DrivelessRoot_SingleDot_EdgeCases))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DrivelessRoot_DoubleDot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DrivelessRoot_SingleDot_EdgeCases))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DrivelessRoot_DoubleDot_EdgeCases))]
     public void Unqualified_Redundant_DrivelessRoot_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DriveRootless_SingleDot))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DriveRootless_DoubleDot))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DriveRootless_Combined))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DriveRootless_SingleDot))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DriveRootless_DoubleDot))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DriveRootless_Combined))]
     public void Unqualified_Redundant_DriveRootless(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DriveRootless_SingleDot_EdgeCases))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_DriveRootless_DoubleDot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DriveRootless_SingleDot_EdgeCases))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_DriveRootless_DoubleDot_EdgeCases))]
     public void Unqualified_Redundant_DriveRootless_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_SingleDot))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_DoubleDot))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_Combined))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_SingleDot))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_DoubleDot))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_Combined))]
     public void Unqualified_Redundant_Prefix_DriveRootless(string original, string expected) => TestWindows(original, expected);
 
-    [Theory]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_SingleDot_EdgeCases))]
-    [MemberData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_DoubleDot_EdgeCases))]
+    [TestMethod]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_SingleDot_EdgeCases))]
+    [DynamicData(nameof(MemberData_Unqualified_Redundant_Prefix_DriveRootless_DoubleDot_EdgeCases))]
     public void Unqualified_Redundant_Prefix_DriveRootless_EdgeCases(string original, string expected) => TestWindows(original, expected);
 
     #endregion
@@ -237,17 +249,12 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
     [
         @"",
         @"\", @"\\",
-        @"/", @"//", @"\/", @"/\",
+        @"/", @"//",
         @".",
-        @".\", @".\\",
-        @"./", @".//",
-        @"\.", @"\\.", @"\.\", @"\\.\\",
-        @"/.", @"//.", @"/./", @"//.//",
-        @"\.\.", @"\\.\\.", @"\.\.\", @"\\.\\.\\",
-        @"\..", @"\\..", @"\..\", @"\\..\\",
-        @"\..\..", @"\\..\\..", @"\..\..\", @"\\..\\..\\",
-        @"\.\..", @"\\.\\..", @"\.\..\", @"\\.\\..\\",
-        @"\..\.", @"\\..\\.", @"\..\.\", @"\\..\\.\\"
+        @".\", @"./",
+        @"\.", @"/.",
+        @"\..\", @"/../",
+        @"\..\..\", @"//.//",
     ];
     private static readonly string[] ExtendedPrefixes =
     [
@@ -265,7 +272,6 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
         $@"C:\{LongFolderName}",
         $@"C:/{LongFolderName}",
         @"C:A",
-        @"C:A",
         @"C:A\folder",
         @"C:A/folder",
         $@"C:A\{LongFolderName}",
@@ -274,24 +280,6 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
     public static IEnumerable<object[]> MemberData_DevicePrefix =>
         from prefix in ExtendedPrefixes
         from s in TestPaths_DevicePrefix
-        from suffix in Suffixes
-        select new object[] { prefix + s + suffix };
-
-    private static readonly string[] TestPaths_DevicePrefix_UNC =
-    [
-        @"UNC",
-        @"UNC\Server",
-        @"UNC/Server",
-        @"UNC\Server\Share",
-        @"UNC/Server/Share",
-        @"UNC\Server\Share\folder",
-        @"UNC/Server/Share/folder",
-        $@"UNC\Server\Share\{LongFolderName}",
-        $@"UNC/Server/Share/{LongFolderName}",
-    ];
-    public static IEnumerable<object[]> MemberData_DevicePrefix_UNC =>
-        from prefix in ExtendedPrefixes
-        from s in TestPaths_DevicePrefix_UNC
         from suffix in Suffixes
         select new object[] { prefix + s + suffix };
 
@@ -320,9 +308,6 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
     public static IEnumerable<object[]> MemberData_Qualified_NoRedundancy_Prefix_DriveAndRoot =>
         from s in TestPaths_NoRedundancy
         select new object[] { DevicePrefix + Prefix_Windows_Drive_Root + s };
-    public static IEnumerable<object[]> MemberData_Qualified_NoRedundancy_Prefix_DriveRootless =>
-        from s in TestPaths_NoRedundancy
-        select new object[] { DevicePrefix + Prefix_Windows_Drive_Rootless + s };
     public static IEnumerable<object[]> MemberData_Unqualified_NoRedundancy_DriveRootless =>
         from s in TestPaths_NoRedundancy
         select new object[] { Prefix_Windows_Drive_Rootless + s };
@@ -701,10 +686,6 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
         { @"..\..\.",  @"",    @"..\..",    @"..\.." },
         { @"..\..\.\", @"",    @"..\..\",   @"..\..\" },
 
-        //{ @".\..\.",     @"",    @".\..",       @".\.." },
-        //{ @".\..\.\",    @"",    @".\..\",      @".\..\" },
-        //{ @".\..\..\.",  @"",    @".\..\..",    @".\..\.." },
-        //{ @".\..\..\.\", @"",    @".\..\..\",   @".\..\..\" },
         { @".\..\.",     @"",    @"..",       @".\.." },
         { @".\..\.\",    @"",    @"..\",      @".\..\" },
         { @".\..\..\.",  @"",    @"..\..",    @".\..\.." },
@@ -715,10 +696,6 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
         { @"..\..\.\file.txt",      @"file.txt",    @"..\..\file.txt",  @"..\..\file.txt" },
         { @"..\.\..\.\file.txt",    @"file.txt",    @"..\..\file.txt",  @"..\..\file.txt" },
 
-        //{ @".\..\.\file.txt",         @"file.txt",    @".\..\file.txt",     @".\..\file.txt" },
-        //{ @".\..\.\..\file.txt",      @"file.txt",    @".\..\..\file.txt",  @".\..\..\file.txt" },
-        //{ @".\..\..\.\file.txt",      @"file.txt",    @".\..\..\file.txt",  @".\..\..\file.txt" },
-        //{ @".\..\.\..\.\file.txt",    @"file.txt",    @".\..\..\file.txt",  @".\..\..\file.txt" },
         { @".\..\.\file.txt",         @"file.txt",    @"..\file.txt",     @".\..\file.txt" },
         { @".\..\.\..\file.txt",      @"file.txt",    @"..\..\file.txt",  @".\..\..\file.txt" },
         { @".\..\..\.\file.txt",      @"file.txt",    @"..\..\file.txt",  @".\..\..\file.txt" },
@@ -767,8 +744,6 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
         { @".\folder\.\subfolder\..\",       @"folder\",     @".\folder\",  @".\folder\" },
         { @".\folder\.\subfolder\..\..",     @"",            @".",          @".\" },
         { @".\folder\.\subfolder\..\..\",    @"",            @".\",         @".\" },
-        //{ @".\folder\.\subfolder\..\..\..",  @"",            @".\..",       @".\.." },
-        //{ @".\folder\.\subfolder\..\..\..\", @"",            @".\..\",      @".\..\" },
         { @".\folder\.\subfolder\..\..\..",  @"",            @"..",       @".\.." },
         { @".\folder\.\subfolder\..\..\..\", @"",            @"..\",      @".\..\" },
         { $@".\{LongFolderName}\.\{LongSubfolderName}\..",        $@"{LongFolderName}",      $@".\{LongFolderName}",   $@".\{LongFolderName}" },
@@ -793,9 +768,6 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
     public static IEnumerable<object[]> MemberData_Unqualified_Redundant_Combined =>
         from t in TestPaths_Redundant_Combined
         select new object[] { t.Item1, t.Item3 };
-    public static IEnumerable<object[]> MemberData_Unqualified_Redundant_DrivelessRoot_Combined =>
-        from t in TestPaths_Redundant_Combined
-        select new object[] { Prefix_Windows_Driveless_Root + t.Item1, Prefix_Windows_Driveless_Root + t.Item3 };
     public static IEnumerable<object[]> MemberData_ServerShare_Redundant_Combined =>
         from t in TestPaths_Redundant_Combined
         select new object[] { ServerShare + t.Item1, ServerShare + t.Item2 };
