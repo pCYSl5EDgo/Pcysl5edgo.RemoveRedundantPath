@@ -21,6 +21,14 @@ public static partial class ReversePath
 
         private int parentSegmentCount;
         private bool hasLeadingCurrentSegment;
+        private bool hasBeenChanged;
+        private int segmentCharCount;
+        private int textIndex;
+        private int remainingLength;
+        private bool isPreviousSeparatorCanonical;
+        private bool continueIsAllDots;
+
+        public bool HasBeenChanged => hasBeenChanged;
 
         private readonly bool startsWithSeparator;
         private readonly bool endsWithSeparator;
@@ -52,7 +60,7 @@ public static partial class ReversePath
         private readonly byte drivePrefix;
         public static bool ShouldPreserveTrailingDots(Prefix prefix) => prefix > Prefix.Unc;
 
-        public WindowsInfo(ReadOnlySpan<char> textSpan, Span<ValueTuple<int, int>> segmentSpan, bool startsWithSeparator, bool endsWithSeparator, Prefix prefix, byte drivePrefix, ReadOnlySpan<char> uncServer, ReadOnlySpan<char> uncVolume)
+        public WindowsInfo(ReadOnlySpan<char> textSpan, Span<ValueTuple<int, int>> segmentSpan, bool startsWithSeparator, bool endsWithSeparator, Prefix prefix, byte drivePrefix, ReadOnlySpan<char> uncServer, ReadOnlySpan<char> uncVolume, bool hasBeenChanged)
         {
             this.textSpan = textSpan;
             this.segmentSpan = segmentSpan;
@@ -60,6 +68,7 @@ public static partial class ReversePath
             rentalArray = default;
             this.startsWithSeparator = startsWithSeparator;
             this.endsWithSeparator = endsWithSeparator;
+            this.hasBeenChanged = hasBeenChanged;
             Debug.Assert((byte)prefix <= 5);
             this.prefix = prefix;
             this.drivePrefix = drivePrefix;
@@ -76,7 +85,7 @@ public static partial class ReversePath
             }
         }
 
-        public int Initialize(ref bool hasBeenChanged)
+        public int Initialize()
         {
             if (textSpan.IsEmpty)
             {
@@ -85,31 +94,31 @@ public static partial class ReversePath
             }
             else if (textSpan.Length < 16)
             {
-                return InitializeEach(ref hasBeenChanged);
+                return InitializeEach();
             }
             else if (textSpan.Length <= 32)
             {
-                return InitializeSimdLTE32(ref hasBeenChanged);
+                return InitializeSimdLTE32();
             }
             else
             {
-                return InitializeSimdGT32(ref hasBeenChanged);
+                return InitializeSimdGT32();
             }
         }
 
-        private int InitializeSimdGT32(ref bool hasBeenChanged)
+        private int InitializeSimdGT32()
         {
             const int MaxStackBatches = 32;
             int batchCount = (textSpan.Length + 31) >> 5;
             if (batchCount <= MaxStackBatches)
             {
-                return InitializeSimdGT32Core(stackalloc uint[batchCount * 3], ref hasBeenChanged);
+                return InitializeSimdGT32Core(stackalloc uint[batchCount * 3]);
             }
 
             var rented = ArrayPool<uint>.Shared.Rent(batchCount * 3);
             try
             {
-                return InitializeSimdGT32Core(rented.AsSpan(0, batchCount * 3), ref hasBeenChanged);
+                return InitializeSimdGT32Core(rented.AsSpan(0, batchCount * 3));
             }
             finally
             {
@@ -117,7 +126,7 @@ public static partial class ReversePath
             }
         }
 
-        private int InitializeSimdGT32Core(scoped Span<uint> masks, ref bool hasBeenChanged)
+        private int InitializeSimdGT32Core(scoped Span<uint> masks)
         {
             const int BitCount = 32;
             bool preserveTrailingDots = ShouldPreserveTrailingDots(prefix);
@@ -174,7 +183,7 @@ public static partial class ReversePath
             // segment length below ~16 chars the per-char scan is faster.
             if (separatorTotal + 1 > (textSpan.Length >> 4))
             {
-                return InitializeEach(ref hasBeenChanged);
+                return InitializeEach();
             }
 
             int estimatedSegments = separatorTotal + 2;
@@ -183,10 +192,10 @@ public static partial class ReversePath
                 EnsureCapacity(estimatedSegments);
             }
 
-            int segmentCharCount = 0;
-            int textIndex = textSpan.Length - 1;
-            bool isPreviousSeparatorCanonical = false;
-            bool continueIsAllDots = false;
+            segmentCharCount = 0;
+            textIndex = textSpan.Length - 1;
+            isPreviousSeparatorCanonical = false;
+            continueIsAllDots = false;
             int continueLength = 0;
             for (int b = batchCount - 1; b >= 0; --b)
             {
@@ -198,7 +207,7 @@ public static partial class ReversePath
                     b == batchCount - 1, Math.Min(BitCount, textSpan.Length - b * BitCount),
                     b > 0, preserveTrailingDots,
                     out uint current, out uint parent, out _, out _);
-                continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, ref continueIsAllDots, continueLength, separator, masks[(b * 3) + 2], masks[(b * 3) + 1], current, parent, preserveTrailingDots, b);
+                continueLength = ProcessLoop(continueLength, separator, masks[(b * 3) + 2], masks[(b * 3) + 1], current, parent, preserveTrailingDots, b);
             }
 
             if (continueLength != 0)
@@ -237,7 +246,7 @@ public static partial class ReversePath
             trailingDot = preserveTrailingDots ? 0u : dot & separatorWall;
         }
 
-        public int InitializeEach(ref bool hasBeenChanged)
+        public int InitializeEach()
         {
             // mode tracks the current backward-scan state:
             //   0  : just after a separator
@@ -247,9 +256,10 @@ public static partial class ReversePath
             const int ModeSingleDot = -1;
             const int ModeDoubleDot = -2;
 
-            bool isPreviousSeparatorCanonical = false;
+            isPreviousSeparatorCanonical = false;
             bool preserveTrailingDots = ShouldPreserveTrailingDots(prefix);
-            int mode = ModeSeparator, segmentCharCount = 0;
+            int mode = ModeSeparator;
+            segmentCharCount = 0;
             ref char textRef = ref MemoryMarshal.GetReference(textSpan);
             for (int textIndex = textSpan.Length - 1; textIndex >= 0; --textIndex)
             {
@@ -298,7 +308,7 @@ public static partial class ReversePath
                     {
                         case '/':
                         case '\\':
-                            ProcessDotSequence(isPreviousSeparatorCanonical, mode, ref segmentCharCount, textIndex);
+                            ProcessDotSequence(mode, textIndex);
                             bool isCanonical = c == '\\';
                             hasBeenChanged |= !isCanonical;
                             isPreviousSeparatorCanonical = isCanonical;
@@ -356,9 +366,10 @@ public static partial class ReversePath
             return CalculateLength(segmentCharCount);
         }
 
-        private int InitializeSimdLTE32(ref bool hasBeenChanged)
+        private int InitializeSimdLTE32()
         {
-            bool isPreviousSeparatorCanonical = false, preserveTrailingDots = ShouldPreserveTrailingDots(prefix);
+            isPreviousSeparatorCanonical = false;
+            bool preserveTrailingDots = ShouldPreserveTrailingDots(prefix);
             const uint OneBit = 1u;
 #pragma warning disable IDE0018
             uint separator, dot, altSeparator, separatorWall, current, parent;
@@ -384,10 +395,10 @@ public static partial class ReversePath
 
             hasBeenChanged |= altSeparator != default;
 
-            int segmentCharCount = 0;
-            var textIndex = textSpan.Length - 1;
-            bool continueIsAllDots = false;
-            var continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, ref continueIsAllDots, 0, separator, altSeparator, dot, current, parent, preserveTrailingDots, 0);
+            segmentCharCount = 0;
+            textIndex = textSpan.Length - 1;
+            continueIsAllDots = false;
+            var continueLength = ProcessLoop(0, separator, altSeparator, dot, current, parent, preserveTrailingDots, 0);
             if (continueLength != 0)
             {
                 segmentCharCount = ProcessLastContinuation(segmentCharCount, continueLength, isPreviousSeparatorCanonical);
@@ -439,16 +450,11 @@ public static partial class ReversePath
         }
 
         private bool TryProcessContinuation(
-            ref int segmentCharCount,
-            ref int textIndex,
-            ref bool isPreviousSeparatorCanonical,
-            ref bool continueIsAllDots,
             int continueLength,
             uint separator,
             uint altSeparator,
             uint dot,
-            int loopLowerLimit,
-            out int remainingLength)
+            int loopLowerLimit)
         {
             const int BitCount = 32, BitMask = BitCount - 1;
             if (continueLength > 0)
@@ -523,7 +529,7 @@ public static partial class ReversePath
             return false;
         }
 
-        private int ProcessLoop(ref int segmentCharCount, ref int textIndex, ref bool isPreviousSeparatorCanonical, ref bool continueIsAllDots, int continueLength, uint separator, uint altSeparator, uint dot, uint current, uint parent, bool preserveTrailingDots, int batchIndex)
+        private int ProcessLoop(int continueLength, uint separator, uint altSeparator, uint dot, uint current, uint parent, bool preserveTrailingDots, int batchIndex)
         {
             const int BitCount = 32, BitMask = BitCount - 1;
             int loopLowerLimit = batchIndex * BitCount;
@@ -535,7 +541,7 @@ public static partial class ReversePath
             }
 
             if (continueLength != 0 &&
-                TryProcessContinuation(ref segmentCharCount, ref textIndex, ref isPreviousSeparatorCanonical, ref continueIsAllDots, continueLength, separator, altSeparator, dot, loopLowerLimit, out int remainingLength))
+                TryProcessContinuation(continueLength, separator, altSeparator, dot, loopLowerLimit))
             {
                 return remainingLength;
             }
@@ -661,7 +667,7 @@ public static partial class ReversePath
             return segmentCount > 1;
         }
 
-        private void ProcessDotSequence(bool isPreviousSeparatorCanonical, int mode, ref int segmentCharCount, int textIndex)
+        private void ProcessDotSequence(int mode, int textIndex)
         {
             switch (mode)
             {

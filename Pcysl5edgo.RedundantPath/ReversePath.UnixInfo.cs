@@ -19,6 +19,9 @@ public static partial class ReversePath
         private int parentSegmentCount;
         private bool hasLeadingCurrentSegment;
         private bool useEachFallback;
+        private int segmentCharCount;
+        private int textIndex;
+        private int remainingLength;
         private readonly ref (int Offset, int Length) LastSegment => ref segmentSpan[segmentCount - 1];
         public readonly bool IsSlashOnly => startsWithSeparator && segmentCount == 0;
 
@@ -136,7 +139,8 @@ public static partial class ReversePath
             const int ModeSingleDot = -1;
             const int ModeDoubleDot = -2;
 
-            int mode = ModeSeparator, segmentCharCount = 0;
+            int mode = ModeSeparator;
+            segmentCharCount = 0;
             ref char textRef = ref MemoryMarshal.GetReference(textSpan);
             for (int textIndex = textSpan.Length - 1; textIndex >= 0; --textIndex)
             {
@@ -271,9 +275,9 @@ public static partial class ReversePath
                 return textSpan.Length + (startsWithSeparator ? 1 : 0) + (endsWithSeparator ? 1 : 0);
             }
 
-            int segmentCharCount = 0;
-            int textIndex = textSpan.Length - 1;
-            int continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, 0, separator, separatorDuplicate, current, parent, 0);
+            segmentCharCount = 0;
+            textIndex = textSpan.Length - 1;
+            int continueLength = ProcessLoop(0, separator, separatorDuplicate, current, parent, 0);
             if (useEachFallback)
             {
                 return 0;
@@ -296,8 +300,8 @@ public static partial class ReversePath
             const uint OneBit = 1u;
 
             ref ushort sourceRef = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(textSpan));
-            int segmentCharCount = 0;
-            int textIndex = textSpan.Length - 1;
+            segmentCharCount = 0;
+            textIndex = textSpan.Length - 1;
             int batchCount = (textSpan.Length + BitMask) >>> BitShift;
             int batchIndex = batchCount - 2;
 
@@ -309,7 +313,7 @@ public static partial class ReversePath
             uint separatorPrev = BitSpan.Get(ref Unsafe.Add(ref sourceRef, batchIndex * BitCount), out uint dotPrev);
             uint separatorWall = BitSpan.CalculateSeparatorWall(separatorCurrent, textSpan.Length - 1);
             CalculateDotAndDuplicateMasks(separatorCurrent, separatorPrev, dotCurrent, dotPrev, separatorWall, out uint current, out uint parent, out uint separatorDuplicate);
-            int continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, 0, separatorCurrent, separatorDuplicate, current, parent, batchIndex + 1);
+            int continueLength = ProcessLoop(0, separatorCurrent, separatorDuplicate, current, parent, batchIndex + 1);
             if (useEachFallback)
             {
                 return 0;
@@ -322,7 +326,7 @@ public static partial class ReversePath
                 dotCurrent = dotPrev;
                 separatorPrev = BitSpan.Get(ref Unsafe.Add(ref sourceRef, batchIndex * BitCount), out dotPrev);
                 CalculateDotAndDuplicateMasks(separatorCurrent, separatorPrev, dotCurrent, dotPrev, separatorWall, out current, out parent, out separatorDuplicate);
-                continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, continueLength, separatorCurrent, separatorDuplicate, current, parent, batchIndex + 1);
+                continueLength = ProcessLoop(continueLength, separatorCurrent, separatorDuplicate, current, parent, batchIndex + 1);
                 if (useEachFallback)
                 {
                     return 0;
@@ -333,7 +337,7 @@ public static partial class ReversePath
             current = dotPrev & ((separatorPrev << 1) | OneBit) & separatorWall;
             parent = dotPrev & (dotPrev << 1) & ((separatorPrev << 2) | (OneBit << 1)) & separatorWall;
             separatorDuplicate = separatorPrev & separatorWall;
-            continueLength = ProcessLoop(ref segmentCharCount, ref textIndex, continueLength, separatorPrev, separatorDuplicate, current, parent, 0);
+            continueLength = ProcessLoop(continueLength, separatorPrev, separatorDuplicate, current, parent, 0);
             if (useEachFallback)
             {
                 return 0;
@@ -360,16 +364,13 @@ public static partial class ReversePath
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool TryProcessContinuation(
-            ref int segmentCharCount,
-            ref int textIndex,
             int continueLength,
             uint separator,
             uint separatorDuplicate,
             uint current,
             uint parent,
             int loopLowerLimit,
-            int loopUpperLimit,
-            out int remainingLength)
+            int loopUpperLimit)
         {
             int nextSeparatorIndex, length;
             if (BitSpan.GetBit(separator, textIndex))
@@ -544,7 +545,7 @@ public static partial class ReversePath
             return textIndex < loopLowerLimit;
         }
 
-        private int ProcessLoop(ref int segmentCharCount, ref int textIndex, int continueLength, uint separator, uint separatorDuplicate, uint current, uint parent, int batchIndex)
+        private int ProcessLoop(int continueLength, uint separator, uint separatorDuplicate, uint current, uint parent, int batchIndex)
         {
             const int BitCount = 32, BitMask = BitCount - 1;
             int loopLowerLimit = batchIndex * BitCount;
@@ -553,7 +554,7 @@ public static partial class ReversePath
 
             if (continueLength > 0)
             {
-                if (TryProcessContinuation(ref segmentCharCount, ref textIndex, continueLength, separator, separatorDuplicate, current, parent, loopLowerLimit, loopUpperLimit, out int remainingLength))
+                if (TryProcessContinuation(continueLength, separator, separatorDuplicate, current, parent, loopLowerLimit, loopUpperLimit))
                 {
                     return remainingLength;
                 }

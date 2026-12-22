@@ -224,11 +224,11 @@ public static partial class ReversePath
         }
 
         Span<long> stackBuffer = stackalloc long[32];
-        var info = new WindowsInfo(span, MemoryMarshal.Cast<long, ValueTuple<int, int>>(stackBuffer), startsWithSeparator, endsWithSeparator, prefix, drivePrefix, server, volume);
+        var info = new WindowsInfo(span, MemoryMarshal.Cast<long, ValueTuple<int, int>>(stackBuffer), startsWithSeparator, endsWithSeparator, prefix, drivePrefix, server, volume, hasAltSeparator);
         try
         {
-            int answerLength = forceEach ? info.InitializeEach(ref hasAltSeparator) : info.Initialize(ref hasAltSeparator);
-            if (!hasAltSeparator && answerLength >= path.Length)
+            int answerLength = forceEach ? info.InitializeEach() : info.Initialize();
+            if (!info.HasBeenChanged && answerLength >= path.Length)
             {
                 return path;
             }
