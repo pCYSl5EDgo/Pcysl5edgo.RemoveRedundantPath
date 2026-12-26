@@ -20,24 +20,19 @@ public static partial class ReversePath
             return shortResult;
         }
 
-        var span = path.AsSpan();
         int start = 0;
-        while (start < span.Length && span[start] == '/')
+        while (start < path.Length && path[start] == '/')
         {
             ++start;
         }
 
-        int end = span.Length;
-        while (end > start && span[end - 1] == '/')
+        int end = path.Length;
+        while (end > start && path[end - 1] == '/')
         {
             --end;
         }
 
-        bool startsWithSeparator = start > 0;
-        bool endsWithSeparator = end < span.Length;
-        span = span.Slice(start, end - start);
-
-        return RemoveRedundantSegmentsUnixCore(path, span, startsWithSeparator, endsWithSeparator, kind);
+        return RemoveRedundantSegmentsUnixCore(path, start, end, kind);
     }
 
     [SkipLocalsInit]
@@ -48,11 +43,9 @@ public static partial class ReversePath
             return shortResult;
         }
 
-        bool startsWithSeparator = path[0] == '/';
-        bool endsWithSeparator = path[^1] == '/';
-        int start = startsWithSeparator ? 1 : 0;
-        int length = path.Length - start - (endsWithSeparator ? 1 : 0);
-        return RemoveRedundantSegmentsUnixCore(path, path.AsSpan(start, length), startsWithSeparator, endsWithSeparator, kind);
+        int start = path[0] == '/' ? 1 : 0;
+        int end = path[^1] == '/' ? path.Length - 1 : path.Length;
+        return RemoveRedundantSegmentsUnixCore(path, start, end, kind);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -80,54 +73,70 @@ public static partial class ReversePath
         return false;
     }
 
+    // Takes the range as integers rather than as a span: a span argument is
+    // spilled in two halves and reloaded as a whole, which stalls.
     [SkipLocalsInit]
-    private static string RemoveRedundantSegmentsUnixCore(string path, ReadOnlySpan<char> span, bool startsWithSeparator, bool endsWithSeparator, Kind kind)
+    private static string RemoveRedundantSegmentsUnixCore(string path, int start, int end, Kind kind)
     {
-        if (span.Length > 0 && span[0] == '/')
+        bool startsWithSeparator = start > 0;
+        bool endsWithSeparator = end < path.Length;
+
+        // Only the NoTrim entry point can leave a leading separator (when the
+        // path starts with "//"). The scans assume that there is none.
+        while (start < end && path[start] == '/')
         {
-            // Only the NoTrim entry points can leave a leading separator in
-            // the span (when the path starts with "//"), and
-            // startsWithSeparator is already true in that case, so the
-            // redundant separators can be dropped here. The SIMD paths
-            // assume the span does not start with a separator.
+            ++start;
+        }
+
+        if (start == end)
+        {
+            // Only separators; paths shorter than 3 characters are already handled.
             Debug.Assert(startsWithSeparator);
-            span = span.TrimStart('/');
+            return "/";
         }
-
-        int segmentCapacity = UnixInfo.CalculateMaxSegmentCount(span.Length);
-        Span<(int, int)> stackBuffer = stackalloc ValueTuple<int, int>[segmentCapacity < 32 ? segmentCapacity : 32];
-        var info = new UnixInfo(span, stackBuffer, startsWithSeparator, endsWithSeparator);
-        try
+        if (kind == Kind.Simd32)
         {
-            int answerLength = kind switch
-            {
-                Kind.Simd32 => info.Initialize32(),
-                _ => info.InitializeEach(),
-            };
-
-            if (answerLength >= path.Length)
-            {
-                return path;
-            }
-
-            if (answerLength <= 0)
-            {
-                return "";
-            }
-
-            if (info.IsSlashOnly)
-            {
-                return "/";
-            }
-
-            return string.Create(answerLength, info, UnixInfo.Create);
+            return RemoveRedundantSegmentsUnixSimd32(path, start, end, startsWithSeparator);
         }
-        finally
+
+        // An inline array avoids the overhead of stackalloc. UnixInfo rents an
+        // array when it overflows.
+        Unsafe.SkipInit(out SegmentBuffer buffer);
+        ref char textRef = ref Unsafe.Add(ref MemoryMarshal.GetReference(path.AsSpan()), start);
+        ref var segmentRef = ref Unsafe.As<SegmentBuffer, (int, int)>(ref buffer);
+        var info = new UnixInfo(ref textRef, end - start, ref segmentRef, SegmentBufferLength, startsWithSeparator, endsWithSeparator);
+        int answerLength = info.InitializeEach();
+
+        string result;
+        if (answerLength >= path.Length)
         {
-            info.Dispose();
+            result = path;
         }
+        else if (answerLength <= 0)
+        {
+            result = "";
+        }
+        else if (info.IsSlashOnly)
+        {
+            result = "/";
+        }
+        else
+        {
+            result = UnixInfo.CreateString(answerLength, ref info);
+        }
+
+        // No try/finally: if an exception escapes, the rented array is simply
+        // left to the garbage collector.
+        info.Dispose();
+        return result;
     }
+    private const int SegmentBufferLength = 32;
 
+    [InlineArray(SegmentBufferLength)]
+    private struct SegmentBuffer
+    {
+        private (int Offset, int Length) element;
+    }
     public static string RemoveRedundantSegmentsWindows(string? path, bool forceEach = false)
     {
         if (string.IsNullOrEmpty(path))
