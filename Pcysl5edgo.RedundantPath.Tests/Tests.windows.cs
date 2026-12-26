@@ -56,6 +56,28 @@ public class RedundantSegmentsTests_Windows : RedundantSegmentsTestsBase
         TestWindows(@"//.\D:\abc..\def.../..///....", @"\\.\D:\abc..\....");
     }
 
+    [TestMethod]
+    public void DevicePathDriveDoubleSeparator()
+    {
+        TestWindows(@"\\.\C:\\foo", @"\\.\C:\foo");
+        TestWindows(@"\\.\C:\/foo\.\bar", @"\\.\C:\foo\bar");
+        TestWindows(@"\\.\C:\\", @"\\.\C:\");
+        TestWindows(@"//?\C:\\foo", @"\\?\C:\foo");
+        TestWindows(@"//?\C:\\", @"\\?\C:\");
+        // Canonical \\?\ paths are treated as fully qualified and left unmodified.
+        TestWindows(@"\\?\C:\\foo", @"\\?\C:\\foo");
+    }
+
+    [TestMethod]
+    public void DevicePathUncCaseInsensitive()
+    {
+        TestWindows(@"\\.\unc\server\share\a\.\b", @"\\.\UNC\server\share\a\b");
+        TestWindows(@"\\.\Unc\server\share\", @"\\.\UNC\server\share\");
+        TestWindows(@"//?\unc\server\share\a\..\b", @"\\?\UNC\server\share\b");
+        // Canonical \\?\ paths are treated as fully qualified and left unmodified.
+        TestWindows(@"\\?\unc\server\share\a\..\b", @"\\?\unc\server\share\a\..\b");
+    }
+
     private const string LongFolderName = "どうしようもなく異常に長いパスの文字列をこれからつらつら書いてみんとてこのような無様の謗りを免れないフォルダ名を日本語にて記述せざるをえぬのじゃー世知辛いのじゃー本当は、本当は、日本語ではなく🤣などのような絵文字を使うべきなのでしょう。まあこのような長パスだけで全てを網羅することはできませぬが";
     private const string LongSubfolderName = "フォルダーとフォルダ、この2単語の語感の微妙な差異に籠められた情感を読者諸氏は感じ取ることができるだろうか。日本の昭和時代に翻訳された技術文書では単語の末にある伸ばし棒が省略される慣習が存在した。故に令和のこの時代に生きる我々はフォルダという言葉に昭和のかほりを嗅ぎ取ることとなるのである。昭和……";
 

@@ -733,8 +733,13 @@ public static partial class ReversePath
             if (devicePrefix is Prefix.DevicePathDot or Prefix.DevicePathQuestion
                 && span.Length >= 8
                 && IsSeparator(span[7], ref hasAltSeparator)
-                && span.Slice(4, 3).SequenceEqual("UNC"))
+                && span.Slice(4, 3).Equals("UNC", StringComparison.OrdinalIgnoreCase))
             {
+                if (!span.Slice(4, 3).SequenceEqual("UNC"))
+                {
+                    hasAltSeparator = true;
+                }
+
                 devicePrefix += 2;
             }
 
@@ -770,7 +775,16 @@ public static partial class ReversePath
 
             if (startsWithSeparator)
             {
-                int bodyLength = segmentCount != 0
+                int bodyLength;
+                if (prefix is Prefix.DevicePathDot or Prefix.DevicePathQuestion)
+                {
+                    bodyLength = segmentCount != 0
+                        ? segmentCount + segmentCharCount - 1 + (endsWithSeparator ? 1 : 0)
+                        : 0;
+                    return deviceBase + bodyLength + (drivePrefix != 0 ? 2 : 0);
+                }
+
+                bodyLength = segmentCount != 0
                     ? segmentCount + segmentCharCount + (endsWithSeparator ? 1 : 0)
                     : 1;
                 return bodyLength + (drivePrefix != 0 ? 2 : 0);
