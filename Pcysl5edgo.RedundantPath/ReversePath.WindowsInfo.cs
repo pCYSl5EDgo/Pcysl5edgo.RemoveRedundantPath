@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Pcysl5edgo.RedundantPath;
 
@@ -1047,5 +1048,413 @@ public static partial class ReversePath
         }
 #endif
         #endregion
+    }
+
+    /// <summary>
+    /// Returns true when a segment longer than "." or ".." ends with a dot
+    /// (non-device paths strip such trailing dots), or when a segment of
+    /// 3+ dots is present on a device path (such segments are kept and do
+    /// not cancel a pending ".."). The direct-buffer scan does not express
+    /// either case, so those bodies use the segment-table scan.
+    /// </summary>
+    private static bool HasSegmentTrailingDots(ReadOnlySpan<char> body, bool preserveTrailingDots)
+    {
+        const int BitCount = 32;
+        ref ushort source = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(body));
+        for (int offset = 0; offset < body.Length; offset += BitCount)
+        {
+            int batchLength = Math.Min(BitCount, body.Length - offset);
+            uint separator, dot;
+            if (batchLength == BitCount)
+            {
+                separator = BitSpan.Get(ref Unsafe.Add(ref source, offset), out dot, out _);
+            }
+            else
+            {
+                separator = BitSpan.Get(ref Unsafe.Add(ref source, offset), out dot, out _, batchLength);
+            }
+
+            uint wall = separator >>> 1;
+            if (offset + batchLength >= body.Length)
+            {
+                wall |= uint.MaxValue << (batchLength - 1);
+            }
+            else if (body[offset + batchLength] is '\\' or '/')
+            {
+                wall |= 1u << 31;
+            }
+
+            uint trailing = dot & wall;
+            while (trailing != 0)
+            {
+                int index = BitOperations.TrailingZeroCount(trailing);
+                trailing = BitSpan.ResetLowestSetBit(trailing);
+                int position = offset + index;
+                int runStart = position;
+                while (runStart > 0 && body[runStart - 1] == '.')
+                {
+                    --runStart;
+                }
+
+                int segmentStart = body[..runStart].LastIndexOfAny('\\', '/') + 1;
+                int segmentLength = position - segmentStart + 1;
+                int dotRunLength = position - runStart + 1;
+                if (segmentLength > 2 && (!preserveTrailingDots || dotRunLength == segmentLength))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private const int WindowsSimdBufferLength = 256;
+
+    [InlineArray(WindowsSimdBufferLength)]
+    private struct WindowsSimdBuffer
+    {
+        private char element;
+    }
+
+    /// <summary>
+    /// Windows counterpart of the Unix SIMD32 scan: scans the body backward
+    /// in 32-character batches and writes the result backward into a
+    /// temporary buffer, converting alternate separators to '\'.
+    /// The caller has already split off the prefix (drive/server/volume)
+    /// and trimmed leading/trailing separators from <paramref name="body"/>.
+    /// Bodies containing "..." on non-device paths are routed to the
+    /// segment-table scan instead, because trailing-dot trimming is not
+    /// expressed by the run copying below.
+    /// </summary>
+    [SkipLocalsInit]
+    private static string RemoveRedundantSegmentsWindowsSimd32(
+        string path,
+        ReadOnlySpan<char> body,
+        bool startsWithSeparator,
+        bool endsWithSeparator,
+        WindowsInfo.Prefix prefix,
+        byte drivePrefix,
+        ReadOnlySpan<char> server,
+        ReadOnlySpan<char> volume)
+    {
+        const int BitCount = 32;
+        int textLength = body.Length;
+        Debug.Assert(textLength >= 32 && body[0] is not ('\\' or '/'));
+        ref ushort text = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(body));
+        int batchOffset = (textLength - 1) & -BitCount;
+        int batchLength = textLength - batchOffset;
+        uint separator, dot;
+        if (batchLength == BitCount)
+        {
+            separator = BitSpan.Get(ref Unsafe.Add(ref text, batchOffset), out dot, out _);
+        }
+        else if (batchOffset != 0)
+        {
+            separator = BitSpan.Get(ref Unsafe.Add(ref text, textLength - BitCount), out dot, out _) >>> (BitCount - batchLength);
+            dot >>>= BitCount - batchLength;
+        }
+        else
+        {
+            separator = BitSpan.Get(ref text, out dot, out _, batchLength);
+        }
+
+        ulong separators = separator | (1ul << batchLength);
+        ulong dots = dot;
+
+        uint redundant;
+        while ((redundant = CalculateRedundantWindows(separators, dots)) == 0 && batchOffset != 0)
+        {
+            batchOffset -= BitCount;
+            separator = BitSpan.Get(ref Unsafe.Add(ref text, batchOffset), out dot, out _);
+            separators = (separators << BitCount) | separator;
+            dots = (dots << BitCount) | dot;
+        }
+
+        int firstLength = 0;
+        if (text == '.')
+        {
+            if (Unsafe.Add(ref text, 1) is '\\' or '/')
+            {
+                firstLength = 1;
+            }
+            else if (Unsafe.Add(ref text, 1) == '.' && Unsafe.Add(ref text, 2) is '\\' or '/')
+            {
+                firstLength = 2;
+            }
+        }
+
+        // Mirrors WindowsInfo.CleanUp: parents reaching the root are dropped
+        // when the body is rooted (including UNC and device-drive bodies),
+        // and a leading "." is kept only for relative, non-device bodies.
+        bool dropParents = startsWithSeparator
+            || prefix is WindowsInfo.Prefix.Unc or WindowsInfo.Prefix.DevicePathDotUnc or WindowsInfo.Prefix.DevicePathQuestionUnc
+            || ((prefix is WindowsInfo.Prefix.DevicePathDot or WindowsInfo.Prefix.DevicePathQuestion) && drivePrefix != 0);
+        bool preserveLeadingCurrent = !startsWithSeparator
+            && prefix is not (WindowsInfo.Prefix.DevicePathDot or WindowsInfo.Prefix.DevicePathQuestion);
+
+        int bufferLength = WindowsSimdBufferLength;
+        Unsafe.SkipInit(out WindowsSimdBuffer stackBuffer);
+        ref ushort buffer = ref Unsafe.As<WindowsSimdBuffer, ushort>(ref stackBuffer);
+        char[]? rental = null;
+        if (path.Length >= WindowsSimdBufferLength)
+        {
+            rental = ArrayPool<char>.Shared.Rent(path.Length + 1);
+            bufferLength = rental.Length;
+            buffer = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetArrayDataReference(rental));
+        }
+
+        int bodyEnd = bufferLength - (endsWithSeparator ? 1 : 0);
+        int head = bodyEnd;
+        int runEnd = textLength;
+        int parentCount = 0;
+        bool hasLeadingCurrent = false;
+        while (true)
+        {
+            uint remaining = separator;
+            while (true)
+            {
+                uint candidates = parentCount == 0 ? remaining & redundant : remaining;
+                if (candidates == 0)
+                {
+                    break;
+                }
+
+                int index = BitOperations.Log2(candidates);
+                int position = batchOffset + index;
+                remaining = BitSpan.ZeroHighBits(remaining, index);
+                if (!BitSpan.GetBit(redundant, index))
+                {
+                    --parentCount;
+                    runEnd = position;
+                    continue;
+                }
+
+                int redundantLength = BitSpan.GetBit(separators, index + 1) ? 0 : BitSpan.GetBit(separators, index + 2) ? 1 : 2;
+                int runStart = position + redundantLength + 2;
+                if (runStart < runEnd)
+                {
+                    Debug.Assert(parentCount == 0);
+                    head = PrependRunWindows(ref buffer, head, ref text, runStart, runEnd - runStart);
+                    hasLeadingCurrent = false;
+                }
+
+                runEnd = position;
+                if (redundantLength == 1)
+                {
+                    hasLeadingCurrent = parentCount == 0;
+                }
+                else if (redundantLength == 2)
+                {
+                    ++parentCount;
+                }
+            }
+
+            if (batchOffset == 0)
+            {
+                break;
+            }
+
+            batchOffset -= BitCount;
+            separator = BitSpan.Get(ref Unsafe.Add(ref text, batchOffset), out dot, out _);
+            separators = (separators << BitCount) | separator;
+            dots = (dots << BitCount) | dot;
+            redundant = CalculateRedundantWindows(separators, dots);
+        }
+
+        if (firstLength == 0 && parentCount > 0)
+        {
+            --parentCount;
+        }
+        else
+        {
+            int runStart = firstLength == 0 ? 0 : firstLength + 1;
+            if (runStart < runEnd)
+            {
+                head = PrependRunWindows(ref buffer, head, ref text, runStart, runEnd - runStart);
+                hasLeadingCurrent = false;
+            }
+
+            if (firstLength == 1)
+            {
+                hasLeadingCurrent = parentCount == 0;
+            }
+            else if (firstLength == 2)
+            {
+                ++parentCount;
+            }
+        }
+
+        if (!dropParents && parentCount > 0)
+        {
+            head -= 2;
+            Unsafe.Add(ref buffer, head) = '.';
+            Unsafe.Add(ref buffer, head + 1) = '.';
+            while (--parentCount > 0)
+            {
+                head -= 3;
+                Unsafe.Add(ref buffer, head) = '.';
+                Unsafe.Add(ref buffer, head + 1) = '.';
+                Unsafe.Add(ref buffer, head + 2) = '\\';
+            }
+        }
+        else if (preserveLeadingCurrent && hasLeadingCurrent)
+        {
+            Unsafe.Add(ref buffer, --head) = '.';
+        }
+        else if (head != bodyEnd)
+        {
+            ++head;
+        }
+
+        int bodyLength = bodyEnd - head;
+        int trailingPiece = endsWithSeparator && bodyLength > 0 ? 1 : 0;
+
+        int prefixLength;
+        ref char bufferRef = ref Unsafe.As<ushort, char>(ref buffer);
+        Span<char> dest = MemoryMarshal.CreateSpan(ref bufferRef, bufferLength);
+        switch (prefix)
+        {
+            case WindowsInfo.Prefix.DevicePathDot:
+                prefixLength = WriteWindowsDeviceRoot(dest, @"\\.\", drivePrefix, volume);
+                break;
+            case WindowsInfo.Prefix.DevicePathQuestion:
+                prefixLength = WriteWindowsDeviceRoot(dest, @"\\?\", drivePrefix, volume);
+                break;
+            case WindowsInfo.Prefix.Unc:
+                @"\\".CopyTo(dest);
+                prefixLength = 2 + WriteWindowsServerAndVolume(dest[2..], server, volume);
+                break;
+            case WindowsInfo.Prefix.DevicePathDotUnc:
+                @"\\.\UNC\".CopyTo(dest);
+                prefixLength = 8 + WriteWindowsServerAndVolume(dest[8..], server, volume);
+                break;
+            case WindowsInfo.Prefix.DevicePathQuestionUnc:
+                @"\\?\UNC\".CopyTo(dest);
+                prefixLength = 8 + WriteWindowsServerAndVolume(dest[8..], server, volume);
+                break;
+            default:
+                prefixLength = 0;
+                if (drivePrefix != 0)
+                {
+                    dest[0] = (char)('A' - 1 + drivePrefix);
+                    dest[1] = ':';
+                    prefixLength = 2;
+                }
+
+                if (startsWithSeparator)
+                {
+                    dest[prefixLength] = '\\';
+                    ++prefixLength;
+                }
+
+                break;
+        }
+
+        int totalLength = prefixLength + bodyLength + trailingPiece;
+        Debug.Assert(head >= prefixLength && totalLength <= path.Length);
+        if (head > prefixLength)
+        {
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref buffer, prefixLength)),
+                ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref buffer, head)),
+                (uint)bodyLength << 1);
+        }
+
+        if (trailingPiece != 0)
+        {
+            Unsafe.Add(ref bufferRef, prefixLength + bodyLength) = '\\';
+        }
+
+        ReadOnlySpan<char> resultSpan = MemoryMarshal.CreateReadOnlySpan(ref bufferRef, totalLength);
+        string result = resultSpan.SequenceEqual(path.AsSpan()) ? path : new string(resultSpan);
+        if (rental is not null)
+        {
+            ArrayPool<char>.Shared.Return(rental);
+        }
+
+        return result;
+    }
+
+    private static int WriteWindowsDeviceRoot(Span<char> dest, string literal, byte drivePrefix, ReadOnlySpan<char> volume)
+    {
+        literal.AsSpan().CopyTo(dest);
+        int offset = literal.Length;
+        if (drivePrefix != 0)
+        {
+            dest[offset] = (char)('A' - 1 + drivePrefix);
+            dest[offset + 1] = ':';
+            offset += 2;
+        }
+        else
+        {
+            volume.CopyTo(dest[offset..]);
+            offset += volume.Length;
+        }
+
+        dest[offset] = '\\';
+        return offset + 1;
+    }
+
+    private static int WriteWindowsServerAndVolume(Span<char> dest, ReadOnlySpan<char> server, ReadOnlySpan<char> volume)
+    {
+        server.CopyTo(dest);
+        int offset = server.Length;
+        dest[offset] = '\\';
+        ++offset;
+        volume.CopyTo(dest[offset..]);
+        offset += volume.Length;
+        dest[offset] = '\\';
+        return offset + 1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint CalculateRedundantWindows(ulong separators, ulong dots)
+    {
+        return (uint)(separators & ((separators >>> 1) | ((dots >>> 1) & ((separators >>> 2) | ((dots >>> 2) & (separators >>> 3))))));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int PrependRunWindows(ref ushort buffer, int head, ref ushort text, int runStart, int length)
+    {
+        head -= length;
+        CopyRunWindows(ref Unsafe.Add(ref buffer, head), ref Unsafe.Add(ref text, runStart), (nuint)length);
+        Unsafe.Add(ref buffer, --head) = '\\';
+        return head;
+    }
+
+    /// <summary>
+    /// Copies a run, converting alternate separators ('/') to '\'.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CopyRunWindows(ref ushort destination, ref ushort source, nuint length)
+    {
+        if (length >= 8)
+        {
+            var slash = Vector128.Create((ushort)'/');
+            var backslash = Vector128.Create((ushort)'\\');
+            nuint offset = 0;
+            for (; offset + 8 <= length; offset += 8)
+            {
+                var v = Vector128.LoadUnsafe(ref source, offset);
+                v = Vector128.ConditionalSelect(Vector128.Equals(v, slash), backslash, v);
+                v.StoreUnsafe(ref destination, offset);
+            }
+
+            if (offset < length)
+            {
+                var v = Vector128.LoadUnsafe(ref source, length - 8);
+                v = Vector128.ConditionalSelect(Vector128.Equals(v, slash), backslash, v);
+                v.StoreUnsafe(ref destination, length - 8);
+            }
+        }
+        else
+        {
+            for (nuint i = 0; i < length; ++i)
+            {
+                ushort c = Unsafe.Add(ref source, i);
+                Unsafe.Add(ref destination, i) = c == '/' ? (ushort)'\\' : c;
+            }
+        }
     }
 }

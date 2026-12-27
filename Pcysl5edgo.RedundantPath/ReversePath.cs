@@ -232,6 +232,12 @@ public static partial class ReversePath
             }
         }
 
+        if (!forceEach && span.Length >= 32
+            && !HasSegmentTrailingDots(span, WindowsInfo.ShouldPreserveTrailingDots(prefix)))
+        {
+            return RemoveRedundantSegmentsWindowsSimd32(path, span, startsWithSeparator, endsWithSeparator, prefix, drivePrefix, server, volume);
+        }
+
         Span<long> stackBuffer = stackalloc long[32];
         var info = new WindowsInfo(span, MemoryMarshal.Cast<long, ValueTuple<int, int>>(stackBuffer), startsWithSeparator, endsWithSeparator, prefix, drivePrefix, server, volume, hasAltSeparator);
         try
