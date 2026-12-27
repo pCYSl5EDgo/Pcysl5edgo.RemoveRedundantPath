@@ -42,18 +42,6 @@ public class RelativePathBenchmarks
         return ReversePath.RemoveRedundantSegmentsUnix(Source, ReversePath.Kind.Simd32);
     }
 
-    [Benchmark]
-    public string ReverseEachNoTrim()
-    {
-        return ReversePath.RemoveRedundantSegmentsUnixNoTrim(Source, ReversePath.Kind.Each);
-    }
-
-    [Benchmark]
-    public string ReverseSimd32NoTrim()
-    {
-        return ReversePath.RemoveRedundantSegmentsUnixNoTrim(Source, ReversePath.Kind.Simd32);
-    }
-
 #endif
 
     [Benchmark(Baseline = true)]

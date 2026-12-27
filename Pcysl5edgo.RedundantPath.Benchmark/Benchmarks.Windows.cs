@@ -5,7 +5,7 @@ using System.IO;
 
 namespace Pcysl5edgo.RedundantPath.Benchmark;
 
-[ShortRunJob]
+[LongRunJob]
 [MemoryDiagnoser]
 [BenchmarkCategory("Windows")]
 public class WindowsBenchmarks

@@ -6,7 +6,7 @@ using System.IO;
 
 namespace Pcysl5edgo.RedundantPath.Benchmark;
 
-[ShortRunJob]
+[LongRunJob]
 [MemoryDiagnoser]
 [BenchmarkCategory("Unix")]
 public class UnixBenchmarks
@@ -78,18 +78,6 @@ public class UnixBenchmarks
     public string ReverseUnixEach()
     {
         return ReversePath.RemoveRedundantSegmentsUnix(Case.Value, ReversePath.Kind.Each);
-    }
-
-    [Benchmark]
-    public string ReverseUnixNoTrim()
-    {
-        return ReversePath.RemoveRedundantSegmentsUnixNoTrim(Case.Value, ReversePath.Kind.Simd32);
-    }
-
-    [Benchmark]
-    public string ReverseUnixEachNoTrim()
-    {
-        return ReversePath.RemoveRedundantSegmentsUnixNoTrim(Case.Value, ReversePath.Kind.Each);
     }
 }
 #endif
