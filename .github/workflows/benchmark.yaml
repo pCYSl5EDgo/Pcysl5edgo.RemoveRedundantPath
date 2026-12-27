@@ -18,7 +18,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            category: FullPathBenchmarks
+          - os: ubuntu-latest
+            category: RelativePathBenchmarks
+          - os: ubuntu-latest
+            category: UnixBenchmarks
+          - os: windows-latest
+            category: FullPathBenchmarks
+          - os: windows-latest
+            category: RelativePathBenchmarks
+          - os: windows-latest
+            category: WindowsBenchmarks
 
     steps:
       - name: Checkout repository
@@ -36,13 +48,13 @@ jobs:
         run: dotnet build -c Release --no-restore Pcysl5edgo.RemoveRedundantPath.slnx
 
       - name: Run BenchmarkDotNet
-        run: dotnet run -c Release --no-build --project Pcysl5edgo.RedundantPath.Benchmark/Pcysl5edgo.RedundantPath.Benchmark.csproj
+        run: dotnet run -c Release --no-build --project Pcysl5edgo.RedundantPath.Benchmark/Pcysl5edgo.RedundantPath.Benchmark.csproj -- --filter "*${{ matrix.category }}*"
 
       - name: Upload Benchmark Results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: benchmark-results-${{ matrix.os }}
+          name: benchmark-results-${{ matrix.os }}-${{ matrix.category }}
           path: "**/BenchmarkDotNet.Artifacts/**"
           if-no-files-found: error
           retention-days: 30
