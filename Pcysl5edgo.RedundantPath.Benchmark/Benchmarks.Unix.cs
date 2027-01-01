@@ -57,15 +57,7 @@ public class UnixBenchmarks
     [Benchmark]
     public string Old()
     {
-        ValueStringBuilder builder = new(Case.Value.Length);
-        if (RedundantSegmentHelper.TryRemoveRedundantSegments(Case.Value.AsSpan(), ref builder))
-        {
-            return builder.ToString();
-        }
-        else
-        {
-            return Case.Value;
-        }
+        return RedundantSegmentHelper.RemoveRedundantSegments(Case.Value);
     }
 
     [Benchmark]

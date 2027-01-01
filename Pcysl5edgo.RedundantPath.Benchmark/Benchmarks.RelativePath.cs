@@ -47,14 +47,6 @@ public class RelativePathBenchmarks
     [Benchmark(Baseline = true)]
     public string Old()
     {
-        ValueStringBuilder builder = new(Source.Length);
-        if (RedundantSegmentHelper.TryRemoveRedundantSegments(Source.AsSpan(), ref builder))
-        {
-            return builder.ToString();
-        }
-        else
-        {
-            return Source;
-        }
+        return RedundantSegmentHelper.RemoveRedundantSegments(Source);
     }
 }
