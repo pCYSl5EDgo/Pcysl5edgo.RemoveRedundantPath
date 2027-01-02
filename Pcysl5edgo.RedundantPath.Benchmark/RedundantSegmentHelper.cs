@@ -31,24 +31,21 @@ using static Pcysl5edgo.RedundantPath.Benchmark.PathInternal;
 namespace Pcysl5edgo.RedundantPath.Benchmark;
 
 // Port of the prototype that extends dotnet/runtime's PathInternal.RemoveRelativeSegments to relative paths.
-// GetRootLength and IsExtended are the runtime's own internals. ValueStringBuilder stays a local copy
-// because UnsafeAccessorType cannot name an inaccessible value type.
+// GetRootLength and IsExtended use the local PathInternal copies (same logic as the runtime's internals);
+// calling them directly also lets the JIT inline them where an UnsafeAccessor call would not inline.
 public static class RedundantSegmentHelper
 {
-    private const string PathInternalType = "System.IO.PathInternal, System.Private.CoreLib";
     private const int InitialPathBufferLength = 260;
-
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GetRootLength")]
-    private static extern int GetRootLength([UnsafeAccessorType(PathInternalType)] object? type, ReadOnlySpan<char> path);
-
-#if WINDOWS_NT
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "IsExtended")]
-    private static extern bool IsExtended([UnsafeAccessorType(PathInternalType)] object? type, ReadOnlySpan<char> path);
-#endif
 
     // Same shape as the public Path.RemoveRedundantSegments(string)
     public static string RemoveRedundantSegments(string path)
     {
+#if WINDOWS_NT
+        // "\\?\" paths are passed to the file system as they are
+        if (IsExtended(path.AsSpan()))
+            return path;
+#endif
+
         var sb = new ValueStringBuilder(stackalloc char[InitialPathBufferLength]);
         string result = TryRemoveRedundantSegments(path, ref sb) ? sb.ToString() : path;
         sb.Dispose();
@@ -56,15 +53,10 @@ public static class RedundantSegmentHelper
     }
 
     // Returns true if the path was modified, in which case sb holds the result.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryRemoveRedundantSegments(ReadOnlySpan<char> path, ref ValueStringBuilder sb)
     {
-#if WINDOWS_NT
-        // "\\?\" paths are passed to the file system as they are
-        if (IsExtended(null, path))
-            return false;
-#endif
-
-        int rootLength = GetRootLength(null, path);
+        int rootLength = GetRootLength(path);
         bool modified = RemoveRelativeSegments(path, rootLength, ref sb);
 
 #if WINDOWS_NT
@@ -123,6 +115,28 @@ public static class RedundantSegmentHelper
 
             if (IsDirectorySeparator(c) && i + 1 < path.Length)
             {
+                // Bulk-append a normal segment up to the next separator. Segments starting with '.'
+                // ("." and ".." included) and empty segments fall through to the handling below.
+                if ((!isRelative || sb.Length != skip) && path[i + 1] != '.' && !IsDirectorySeparator(path[i + 1]))
+                {
+                    int next = path.Slice(i + 1).IndexOfAny(DirectorySeparatorChar, AltDirectorySeparatorChar);
+                    int k = next < 0 ? path.Length : i + 1 + next;
+
+                    if (c != DirectorySeparatorChar)
+                    {
+                        sb.Append(DirectorySeparatorChar);
+                        flippedSeparator = true;
+                    }
+                    else
+                    {
+                        sb.Append(c);
+                    }
+
+                    sb.Append(path.Slice(i + 1, k - i - 1));
+                    i = k - 1;
+                    continue;
+                }
+
                 // Skip this character if it's a directory separator and if the next character is, too,
                 // e.g. "parent//child" => "parent/child"
                 if (IsDirectorySeparator(path[i + 1]))
